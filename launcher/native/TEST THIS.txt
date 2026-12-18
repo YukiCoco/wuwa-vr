@@ -5,7 +5,8 @@ Record Pass / Fail / Blocked / Not tested. Automated checks are not user results
 Close game and injector before updating package or changing runtime.
 
 [ ] Open the app with the game closed: nothing is checked, downloaded or
-    installed by itself; install 1.2.8 beta from step 02. Back to returns to an
+    installed by itself. Install 1.2.8 beta from step 02 and choose its
+    WuWa-VR-Launcher.zip; a different ZIP is refused. Back to returns to an
     older installed version.
     If using simulator, explicitly choose Use bundled simulator. Confirm ready.
 [ ] Record page, Hide player IDs on While recording: the corner UID is gone in

@@ -104,12 +104,6 @@ public static class WindowTests
         };
     }
 
-    sealed class NoDownload : HttpMessageHandler
-    {
-        public int Requests;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        { Requests++; throw new InvalidOperationException("An offscreen test attempted a download: " + request.RequestUri); }
-    }
     sealed class HelperHttp : HttpMessageHandler
     {
         readonly PackageStore store;
@@ -267,7 +261,8 @@ public static class WindowTests
         public readonly PackageStore Store;
         public readonly MainWindow Window;
         public readonly HelperHttp Http;
-        public readonly NoDownload Downloads = new NoDownload();
+        // The app never downloads; without a local package it asks for a ZIP. Tests count those requests and decline.
+        public int ZipChoices;
         public readonly Installed A, B;
         readonly string folder;
         // publicBetas: A and B are published betas (B newer and selected) instead of local candidates.
@@ -286,11 +281,10 @@ public static class WindowTests
             Window = new MainWindow(Store, data, false, "en");
             Set(Window, "closeOnlyConfirmOverride", new Func<string, bool>(message => false));
             Field<LauncherBridge>(Window, "bridge").Dispose();
-            Field<RepoClient>(Window, "repo").Dispose();
             Http = new HelperHttp(Store) { SettingsFile = Path.Combine(data, "settings.json") };
             Set(Window, "bridge", (LauncherBridge)Activator.CreateInstance(typeof(LauncherBridge), BindingFlags.NonPublic | BindingFlags.Instance, null,
                 new object[] { data, null, Http, new Func<string[]>(() => new string[0]), new Func<int, bool?>(pid => false) }, null));
-            Set(Window, "repo", new RepoClient(Downloads));
+            Set(Window, "packageZipOverride", new Func<Release, string>(release => { ZipChoices++; return null; }));
             Set(Window, "discovery", new GameDiscovery.Result { Message = "gameManualSaved" });
             Set(Window, "status", Http.Status);
             Invoke(Window, "ShowStatus"); Offscreen(Window);
@@ -342,7 +336,7 @@ public static class WindowTests
             {
                 // Never open MainWindow's close-busy MessageBox on a failing test.
                 operation.Cancel(); Field<DispatcherTimer>(Window, "poll").Stop();
-                Field<LauncherBridge>(Window, "bridge").Dispose(); Field<RepoClient>(Window, "repo").Dispose();
+                Field<LauncherBridge>(Window, "bridge").Dispose();
             }
         }
     }
@@ -497,7 +491,7 @@ public static class WindowTests
                 Set(w, "status", new Dictionary<string, object>());
                 Load(w);
                 // Opening the app checks nothing by itself: no release-list request, the bundled list stays.
-                Check(f.Downloads.Requests == 0 && Field<TextBlock>(w, "catalogState").Text == new Strings()["catalogBundled"], "opening the app checked for updates by itself");
+                Check(f.ZipChoices == 0 && Field<TextBlock>(w, "catalogState").Text == new Strings()["catalogBundled"], "opening the app checked for updates by itself");
                 string feedback = Field<TextBlock>(w, "operationText").Text;
                 Check(feedback.Contains(running ? "awaiting Play" : "failed before restart"), "startup discovery concealed existing backend job");
                 if (!running) Check(Field<Expander>(w, "feedbackPanel").IsExpanded && Field<TextBox>(w, "details").Text.Contains("failed before restart"), "startup failed job lost its details");
@@ -684,7 +678,7 @@ public static class WindowTests
                 Check(f.Store.State.previous == f.B.folder && Directory.Exists(f.Store.Folder(f.B)), "repair lost the previously active version");
                 Click(f.Window, Button(f.Window, "useVersion"));
                 Check(f.Store.State.previous == f.B.folder, "reconnecting the current version destroyed rollback");
-                Check(f.Downloads.Requests == 0 && f.Http.Stops == 2, "repair/reconnect did not use only verified local files and fixture helper stops");
+                Check(f.ZipChoices == 0 && f.Http.Stops == 2, "repair/reconnect did not use only verified local files and fixture helper stops");
                 Console.WriteLine("PASS WINDOW repair click rebuilds the chosen version; reconnect click preserves rollback (local cache and fake HTTP only)");
             }
             using (var f = new Fixture(root, false))
@@ -729,7 +723,7 @@ public static class WindowTests
                 Check(Convert.ToString(Field<Button>(f.Window, "launchButton").Content) == "Launch in VR", "installed primary did not become launch");
                 Check(Field<Button>(f.Window, "launchButton").IsEnabled && Field<CheckBox>(f.Window, "risk").IsChecked == true && f.Http.RiskAcknowledgements == 0,
                     "explicit combined install consent was lost or installation acknowledged/launched remotely");
-                Check(f.Downloads.Requests == 0, "first install ignored verified local ZIP");
+                Check(f.ZipChoices == 0, "first install asked for a ZIP instead of using the verified local one");
                 Console.WriteLine("PASS WINDOW first-use primary installs a verified cached ZIP, then becomes Launch without starting a game");
             }
             using (var f = new Fixture(root))
@@ -792,6 +786,31 @@ public static class WindowTests
                 Check(!Button(w, "launch").IsEnabled && Button(w, "repair").IsEnabled, "missing library allows launch or prevents package repair");
                 Console.WriteLine("PASS WINDOW runtime rechecked at click, missing library blocks launch, repair remains available (fake HTTP only)");
             }
+            // The app never downloads: without a local package, installing asks for the ZIP. Declining or a wrong
+            // ZIP installs nothing; the matching ZIP is copied into the cache, verified and installed.
+            using (var f = new Fixture(root, publicBetas: true))
+            {
+                var w = f.Window; Connect(w);
+                var c = f.Package("c", "2099-01-01T00:00:00Z");
+                string cached = Path.Combine(f.Store.Cache, c.sha256 + ".zip"), chosen = Path.Combine(f.Store.Root, "chosen", "WuWa-VR-Launcher.zip");
+                Directory.CreateDirectory(Path.GetDirectoryName(chosen)); File.Copy(cached, chosen); File.Delete(cached);
+                Field<Catalog>(w, "catalog").releases.Add(c); Field<ComboBox>(w, "releases").Items.Add(c);
+                Field<ComboBox>(w, "releases").SelectedItem = c; Refresh(w);
+                var asked = new List<string>(); string answer = null;
+                Set(w, "packageZipOverride", new Func<Release, string>(r => { asked.Add(r.id); return answer; }));
+                Set(w, "confirmationOverride", new Func<string, bool>(key => key == "installVersionConfirm"));
+                Click(w, Button(w, "installVersion"));
+                Check(asked.SequenceEqual(new[] { c.id }) && f.Store.Selected.release.id == f.B.release.id &&
+                    Field<TextBox>(w, "details").Text == String.Format(new Strings()["packageZipNeeded"], c.DisplayLabel), "declined ZIP choice installed or was not explained");
+                string wrong = Path.Combine(f.Store.Root, "chosen", "other.zip"); File.WriteAllBytes(wrong, new byte[] { 1, 2, 3 });
+                answer = wrong; Click(w, Button(w, "installVersion"));
+                Check(f.Store.Selected.release.id == f.B.release.id && !File.Exists(cached) &&
+                    Field<TextBox>(w, "details").Text == String.Format(new Strings()["packageZipMismatch"], c.DisplayLabel), "a ZIP that is not the version was accepted");
+                answer = chosen; Click(w, Button(w, "installVersion"));
+                Check(f.Store.Selected.release.id == c.id && File.Exists(cached) && File.Exists(chosen) && asked.Count == 3 && f.Http.Launches == 0,
+                    "the matching ZIP was not copied, verified and installed, the chosen file moved, or the game launched");
+                Console.WriteLine("PASS WINDOW no download: installing asks for the ZIP and checks it against the built-in catalog (local files and fake HTTP only)");
+            }
             // There are no updates: a newer public package in the list and the download cache is never offered,
             // announced or installed, no update control exists, and Launch in VR keeps the installed version.
             using (var f = new Fixture(root, publicBetas: true))
@@ -810,7 +829,7 @@ public static class WindowTests
                     "the footer lost the app version or names an update state");
                 Click(w, Field<Button>(w, "launchButton"));
                 Check(f.Http.Launches == 1 && f.Store.Selected.release.id == f.B.release.id && f.Store.State.installed.Count(i => i.release.id == c.id) == 0 &&
-                    f.Downloads.Requests == 0, "Launch in VR changed or downloaded a package, or did not launch the installed version");
+                    f.ZipChoices == 0, "Launch in VR changed or downloaded a package, or did not launch the installed version");
                 Console.WriteLine("PASS WINDOW no update controls, offers or installs; launch keeps the installed version (local cache and fake HTTP only)");
             }
             using (var f = new Fixture(root))
@@ -872,7 +891,7 @@ public static class WindowTests
                 Click(w, Button(w, "installVersion"));
                 Check(f.Store.Selected.release.id == f.A.release.id && f.Store.State.previous == f.B.folder &&
                     Convert.ToString(Field<Button>(w, "launchButton").Content) == new Strings()["launch"] &&
-                    f.Http.Launches == 0 && f.Downloads.Requests == 0, "installing a listed version launched the game, lost rollback or ignored the installed copy");
+                    f.Http.Launches == 0 && f.ZipChoices == 0, "installing a listed version launched the game, lost rollback or ignored the installed copy");
                 Check(!Button(w, "installVersion").IsEnabled, "the version in use can be installed again");
                 Check(Button(w, "rollbackPackage").Visibility == Visibility.Visible &&
                     Convert.ToString(Button(w, "rollbackPackage").Content) == String.Format(new Strings()["rollbackTo"], f.B.release.DisplayLabel), "step 02 lost the one-click way back");
@@ -1378,7 +1397,7 @@ public static class WindowTests
                 Check(f.Store.Selected.release.id == f.B.release.id && f.Store.Selected.folder != f.B.folder && Field<bool>(w, "connectionReady"),
                     "repair could not replace a broken active package without starting it");
                 PackageStore.Verify(f.Store.Folder(f.Store.Selected), f.B.release, CancellationToken.None);
-                Check(f.Http.Stops == 0 && f.Downloads.Requests == 0 && f.Http.Launches == 0, "broken package recovery touched a process, download or game");
+                Check(f.Http.Stops == 0 && f.ZipChoices == 0 && f.Http.Launches == 0, "broken package recovery touched a process, download or game");
                 Console.WriteLine("PASS WINDOW missing active helper stays repairable and is rebuilt from verified cache without executing the broken package");
             }
             foreach (string selectionAction in new[] { "useVersion", "rollback" }) using (var f = new Fixture(root))
@@ -1397,7 +1416,7 @@ public static class WindowTests
                 Check(Field<bool>(w, "connectionReady") && Field<Button>(w, "launchButton").IsEnabled &&
                     Convert.ToString(Field<Button>(w, "launchButton").Content) == new Strings()["launch"] &&
                     ((Release)Field<ComboBox>(w, "releases").SelectedItem).id == f.A.release.id &&
-                    f.Store.Selected.folder == f.A.folder && f.Http.Launches == 0 && f.Downloads.Requests == 0,
+                    f.Store.Selected.folder == f.A.folder && f.Http.Launches == 0 && f.ZipChoices == 0,
                     selectionAction + " retry did not preserve the committed version and return to Launch");
                 Console.WriteLine("PASS WINDOW " + selectionAction + " connection failure/retry retains selected package and correct Launch action (fake HTTP only)");
             }
@@ -1443,7 +1462,7 @@ public static class WindowTests
                 Click(w, Button(w, "installVersion"));
                 Check(Field<TextBox>(w, "details").Text.Contains("Package identity does not match selected release") &&
                     Field<Expander>(w, "feedbackPanel").IsExpanded, "mismatched intact archive did not show its identity rejection");
-                Check(f.Http.Stops == 0 && !f.Http.Writes.Skip(priorWrites).Any() && f.Http.Launches == 0 && f.Downloads.Requests == 0,
+                Check(f.Http.Stops == 0 && !f.Http.Writes.Skip(priorWrites).Any() && f.Http.Launches == 0 && f.ZipChoices == 0,
                     "identity rejection stopped the working helper, wrote to it, launched or downloaded");
                 Check(f.Store.Selected.folder == f.B.folder && Tests.CanonicalJson(Json.Write(f.Store.State)) == Tests.CanonicalJson(priorState) &&
                     File.ReadAllText(Path.Combine(f.Store.Root, "manager.json")) == priorDiskState,

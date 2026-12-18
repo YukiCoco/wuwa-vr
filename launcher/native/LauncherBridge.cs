@@ -163,6 +163,18 @@ namespace WuWaVR.Manager
             if (!allowRunningGame) RequireNativeIdle(cancel);
             Address = null; AppRoot = null; token = null; Conflict = null;
         }
+        // Loopback replies from the local helper, read with a size limit.
+        internal static async Task<string> BoundedText(HttpResponseMessage response, int limit, CancellationToken cancel)
+        {
+            using (var stream = await response.Content.ReadAsStreamAsync())
+            using (var buffer = new MemoryStream())
+            {
+                var bytes = new byte[8192]; int count;
+                while ((count = await stream.ReadAsync(bytes, 0, bytes.Length, cancel)) > 0)
+                { if (buffer.Length + count > limit) throw new InvalidDataException("Response too large."); buffer.Write(bytes, 0, count); }
+                return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+            }
+        }
         public async Task Connect(string package, CancellationToken cancel)
         {
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
@@ -364,7 +376,7 @@ namespace WuWaVR.Manager
         {
             using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                 return await Request(request, async (response, token) => {
-                    response.EnsureSuccessStatusCode(); return await RepoClient.BoundedText(response, 1024 * 1024, token);
+                    response.EnsureSuccessStatusCode(); return await BoundedText(response, 1024 * 1024, token);
                 }, cancel);
         }
         public async Task<Dictionary<string, object>> Status(CancellationToken cancel)
@@ -375,7 +387,7 @@ namespace WuWaVR.Manager
                 // An HTTP error still proves a server answered. Do not mistake it
                 // for a dead helper and start another process during Connect.
                 if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Launcher helper status failed: HTTP " + (int)response.StatusCode + ".");
-                return Json.Read<Dictionary<string, object>>(await RepoClient.BoundedText(response, 1024 * 1024, token));
+                return Json.Read<Dictionary<string, object>>(await BoundedText(response, 1024 * 1024, token));
             }, cancel);
         }
         public async Task<Dictionary<string, object>> Post(string path, object body, CancellationToken cancel)
@@ -390,7 +402,7 @@ namespace WuWaVR.Manager
                 request.Headers.Add("Origin", address); request.Headers.Add("X-WuWa-Token", accessToken);
                 request.Content = new StringContent(Json.Write(body), Encoding.UTF8, "application/json");
                 return await Request(request, async (response, token) => {
-                    var value = Json.Read<Dictionary<string, object>>(await RepoClient.BoundedText(response, 1024 * 1024, token));
+                    var value = Json.Read<Dictionary<string, object>>(await BoundedText(response, 1024 * 1024, token));
                     if (!response.IsSuccessStatusCode) throw new InvalidOperationException(Json.Text(value, "error"));
                     return value;
                 }, cancel);

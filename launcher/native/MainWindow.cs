@@ -20,7 +20,6 @@ namespace WuWaVR.Manager
     {
         PackageStore store;
         readonly LauncherBridge bridge;
-        readonly RepoClient repo = new RepoClient();
         readonly Strings text = new Strings();
         readonly bool preview;
         readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -160,14 +159,14 @@ namespace WuWaVR.Manager
                     return;
                 }
                 closing = true; controllerOperation?.Cancel();
-                poll.Stop(); repo.Dispose(); bridge.Dispose();
+                poll.Stop(); bridge.Dispose();
             };
         }
         async Task<bool> PrepareToClose()
         {
             if (operation != null)
             {
-                // Let local downloads/requests cancel cooperatively. Never tear down
+                // Let local package work and requests cancel cooperatively. Never tear down
                 // a package write that has not yet returned to its safe boundary.
                 var pending = operationFinished?.Task; operation.Cancel();
                 if (pending != null) await Task.WhenAny(pending, Task.Delay(closeTimeout));
@@ -1591,11 +1590,37 @@ namespace WuWaVR.Manager
             risk.IsChecked = true;
             await InstallRelease(SelectedRelease(), c);
         }
+        // The app never downloads. A package already on this PC is used (beside the app, or the cache of an
+        // earlier install); otherwise the player chooses the WuWa-VR-Launcher.zip of this version, which must
+        // match the size and SHA-256 in the built-in catalog.
+        Func<Release, string> packageZipOverride = null;
+        async Task<string> PackageArchive(Release release, CancellationToken c)
+        {
+            string bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "packages");
+            var archive = await Task.Run(() => RepoClient.LocalArchive(release, store.Cache, c, bundled), c);
+            if (archive != null) return archive;
+            string chosen;
+            if (packageZipOverride != null) chosen = packageZipOverride(release);
+            else
+            {
+                var picker = new OpenFileDialog { Filter = text["packageZipFilter"] + " (WuWa-VR-Launcher.zip)|*.zip", CheckFileExists = true,
+                    FileName = "WuWa-VR-Launcher.zip", Title = String.Format(text["packageZipChoose"], release.DisplayLabel) };
+                chosen = picker.ShowDialog(this) == true ? picker.FileName : null;
+            }
+            if (String.IsNullOrEmpty(chosen)) throw new InvalidOperationException(String.Format(text["packageZipNeeded"], release.DisplayLabel));
+            operationText.Text = text["verifying"]; progress.IsIndeterminate = true;
+            try
+            {
+                if (!File.Exists(chosen) || !await Task.Run(() => RepoClient.Matches(chosen, release), c))
+                    throw new InvalidOperationException(String.Format(text["packageZipMismatch"], release.DisplayLabel));
+                return await Task.Run(() => RepoClient.Import(release, chosen, store.Cache, c), c);
+            }
+            finally { progress.IsIndeterminate = false; }
+        }
         async Task InstallRelease(Release release, CancellationToken c)
         {
             operationText.Text = text["preparingPackage"];
-            var archive = await repo.Download(release, store.Cache, new Progress<double>(v => { progress.Value = v; operationText.Text = text["download"] + " " + (int)(v * 100) + "%"; }), c,
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "packages"));
+            var archive = await PackageArchive(release, c);
             // Reject a mismatched release before stopping the working helper.
             // Full extraction/file verification still happens inside Install.
             await Task.Run(() => PackageStore.VerifyArchiveIdentity(archive, release, c), c);
@@ -1608,7 +1633,7 @@ namespace WuWaVR.Manager
             operationText.Text = text["complete"];
         }
         // A version already on disk with the same identity (release, build and
-        // archive checksum) is verified and selected, never downloaded again.
+        // archive checksum) is verified and selected, never imported again.
         async Task InstallOrSelect(Release release, CancellationToken c)
         {
             var present = store.State.installed.FirstOrDefault(i => i.release.id == release.id && i.release.buildId == release.buildId &&

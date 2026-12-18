@@ -2,7 +2,9 @@ WUWA VR — 1.2.8 BETA / GAME 3.8
 Release: beta-1-2-8 | VR build: clients-uid-1-2-8
 
 Run WuWa-VR-Setup.exe, then open WuWa VR from the Start menu.
-First VR installation needs internet; no separate Python install is needed.
+The launcher never downloads. Get WuWa-VR-Launcher.zip for your version yourself
+and choose it when installing; its size and SHA-256 must match the version list
+built into the app. No separate Python install is needed.
 
 01 Game: choose your Steam or Kuro installation. For Steam, select
    Wuthering Waves.exe if browsing and sign into Steam first.
@@ -48,7 +50,8 @@ Source: https://github.com/ChronoHaxx/wuwa-vr
 
 鸣潮 VR — 1.2.8 测试版 / 游戏 3.8
 
-运行安装程序后，从开始菜单打开 WuWa VR。首次安装 VR 包需要网络，无需另装 Python。
+运行安装程序后，从开始菜单打开 WuWa VR。启动器不会下载任何内容：请自行获取对应版本的
+WuWa-VR-Launcher.zip，安装时选择它；其大小和 SHA-256 必须与应用内置的版本列表一致。无需另装 Python。
 01 选择 Steam 或库洛游戏；02 阅读风险提示并安装 1.2.8 beta；
 03 启动头显软件并选择有效运行时，或明确选择内置模拟器，然后启动 VR。
 Steam 通过 Steam 启动；库洛用户还需在库洛启动器点击开始游戏。

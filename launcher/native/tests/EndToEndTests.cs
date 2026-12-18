@@ -47,6 +47,8 @@ public static class EndToEndTests
         var w = new MainWindow(store, data, false, "en");
         Get<LauncherBridge>(w, "bridge").Dispose();
         Set(w, "bridge", new LauncherBridge(data, roaming));
+        // The packages these tests install are already in the cache; asking for a ZIP would mean a regression.
+        Set(w, "packageZipOverride", new Func<Release, string>(release => { throw new Exception("An end-to-end test asked for a ZIP: " + release.id); }));
         return w;
     }
     static void Load(MainWindow w) { w.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent)); Idle(w); }

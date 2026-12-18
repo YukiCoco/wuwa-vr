@@ -2,8 +2,8 @@
 
 Release **beta-2026-10-06-stalled-launch**, backend **steam-20261006**, game **3.7**.
 Players run **WuWa-VR-Setup.exe** once for a per-user installation, then open the
-normal **WuWa VR** shortcut. The thin installer does not bundle the VR mod:
-first installation needs internet for the separate approximately **54 MB** ZIP.
+normal **WuWa VR** shortcut. The thin installer does not bundle the VR mod, and the app never
+downloads: the player supplies the separate approximately **54 MB** ZIP when installing.
 The portable **WuWa-VR-Launcher.zip** remains an advanced fallback using the older
 web interface; it does not install or self-update the desktop app.
 
@@ -53,20 +53,20 @@ MSBuild worker with compiler-server reuse off and below-normal priority.
 
 ## Package contract
 
-- `catalog.json` pins project-owned GitHub Release ZIP URLs, SHA-256, size, game
-  version and build identity. The latest-release API cannot find our prereleases.
-- A download uses a hash-keyed `.partial` file and validated HTTP ranges. A verified
-  archive is extracted into a new directory; all manifest files and the package
-  identity must match before the selection is committed.
+- `catalog.json` pins each version's SHA-256, size, game version and build identity
+  (its release URL is reference data only: the app has no network code for packages).
+- A package comes from beside the app, from the cache of an earlier install, or from a
+  ZIP the player chooses; a chosen ZIP is copied into the cache through a `.partial`
+  file and checked again. A verified archive is extracted into a new directory; all
+  manifest files and the package identity must match before the selection is committed.
 - Complete bundles put a portable ZIP at `packages/<release>/WuWa-VR-Launcher.zip`
   beside the EXE. It must match the selected catalog entry's size and SHA-256;
-  normal per-file verification still follows. A missing version downloads
-  normally. A corrupt included file fails visibly and is not silently replaced.
+  normal per-file verification still follows. A missing version asks for its ZIP.
+  A corrupt included file fails visibly and is not silently replaced.
   The same ZIP can be extracted and used directly as the portable fallback.
 - Unpublished test bundles use `channel: candidate`, a `created` timestamp and
-  no public URLs or publication date. They must be bundled or already verified
-  in cache; a missing candidate never triggers a download. An online refresh
-  retains embedded candidates, and remote catalogs may contain public betas only.
+  no public URLs or publication date. They are bundled, already verified in cache,
+  or chosen as a ZIP like any other version.
 - `%LOCALAPPDATA%\WuWa VR Manager` contains cache, version folders and `manager.json`.
   The existing `%LOCALAPPDATA%\WuWa VR Launcher` keeps recordings, logs and backups.
   The manager does not directly edit the game or UEVR profile.
@@ -77,10 +77,9 @@ MSBuild worker with compiler-server reuse off and below-normal priority.
   contract. Switching packages requires an idle game, injector, recorder and helper.
   A leftover first-frame flag cannot confirm a different injector PID or build.
 
-There is no online VR catalog and no app update feed. The VR versions come only
-from the embedded `catalog.json`, whose download URLs and SHA-256 values are fixed
-when the app is built; a package beside the app (`packages\<id>\WuWa-VR-Launcher.zip`)
-is used without any download. Velopack 1.2.161 is used only by Setup and uninstall.
+There is no online VR catalog, no app update feed and no package download. The VR
+versions come only from the embedded `catalog.json`, whose sizes and SHA-256 values are
+fixed when the app is built. Velopack 1.2.161 is used only by Setup and uninstall.
 The bundled simulator is selected only
 through an explicit action on the home screen; it is never selected on startup.
 
@@ -189,7 +188,7 @@ send button input, and this does not establish in-game recovery or headset
 acceptance. Older isolated-helper evidence below remains attributed to its
 original run, not relabelled as a new live end-to-end game test.
 
-`build.ps1 -Test` exercises download recovery, failed verification, Unicode paths,
+`build.ps1 -Test` exercises local package import (no download path), failed verification, Unicode paths,
 update/rollback/removal preservation, authenticated backend requests, cancellation,
 helper conflicts and truthful launch status. Test fixtures never launch a game.
 The component checks also cover long-path installation/removal, rollback after

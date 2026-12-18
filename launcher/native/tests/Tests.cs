@@ -129,35 +129,6 @@ class Tests
             unchanged();
         });
     }
-    sealed class FixtureHttp : HttpMessageHandler
-    {
-        readonly byte[] bytes;
-        readonly bool ignoreRange, truncate, badRange;
-        public long RequestedOffset;
-        public int Requests;
-        public FixtureHttp(byte[] bytes, bool ignoreRange = false, bool truncate = false, bool badRange = false)
-        { this.bytes = bytes; this.ignoreRange = ignoreRange; this.truncate = truncate; this.badRange = badRange; }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested(); Requests++; RequestedOffset = request.Headers.Range == null ? 0 : request.Headers.Range.Ranges.First().From.Value;
-            long offset = ignoreRange ? 0 : RequestedOffset;
-            var body = bytes.Skip((int)offset).Take(truncate ? 5000 : bytes.Length).ToArray();
-            var response = new HttpResponseMessage(offset == 0 ? HttpStatusCode.OK : HttpStatusCode.PartialContent) { Content = new ByteArrayContent(body), RequestMessage = request };
-            if (offset > 0) response.Content.Headers.ContentRange = new ContentRangeHeaderValue(offset + (badRange ? 1 : 0), bytes.Length - 1, bytes.Length);
-            return Task.FromResult(response);
-        }
-    }
-    static void DownloadTest(string archive, bool ignoreRange)
-    {
-        var r = Release("test-v1", archive); var cache = Path.Combine(root, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(cache);
-        var bytes = File.ReadAllBytes(archive); File.WriteAllBytes(Path.Combine(cache, r.sha256 + ".zip.partial"), bytes.Take(1000).ToArray());
-        var handler = new FixtureHttp(bytes, ignoreRange);
-        using (var client = new RepoClient(handler))
-        {
-            var result = client.Download(r, cache, null, CancellationToken.None).GetAwaiter().GetResult();
-            Assert(handler.RequestedOffset == 1000, "resume did not request saved offset"); Assert(RepoClient.Hash(result) == r.sha256, "download bytes changed");
-        }
-    }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
     static PackageStore PromotionStore(string folder, Action<string, string> move)
@@ -775,10 +746,10 @@ class Tests
             Directory.CreateDirectory(store.Cache);
             File.Copy(supplied, Path.Combine(store.Cache, release.sha256 + ".zip"), true);
         }
-        using (var client = new RepoClient())
         {
-            var archive = await client.Download(release, store.Cache, null, CancellationToken.None);
-            Console.WriteLine("DOWNLOADED " + release.size + " bytes SHA256 " + RepoClient.Hash(archive));
+            var archive = RepoClient.LocalArchive(release, store.Cache, CancellationToken.None) ??
+                throw new InvalidDataException("Pass the WuWa-VR-Launcher.zip of " + release.id + ": the launcher never downloads.");
+            Console.WriteLine("LOCAL " + release.size + " bytes SHA256 " + RepoClient.Hash(archive));
             var item = store.Install(archive, release, CancellationToken.None);
             Console.WriteLine("VERIFIED " + item.release.id + " at " + store.Folder(item));
             using (var bridge = new LauncherBridge(Path.Combine(folder, "backend-data"), Path.Combine(folder, "test-roaming")))
@@ -1050,93 +1021,82 @@ class Tests
                 var bad = Release("test-v1", zip); bad.url = "https://example.com/test.zip"; Reject(bad.Validate, "foreign URL accepted");
                 bad = Release("test-v1", zip); bad.sha256 = "missing"; Reject(bad.Validate, "missing checksum accepted");
             });
-            Test("resume interrupted download", () => DownloadTest(zip, false));
-            Test("complete bundle installs without a network request", () =>
+            Test("the package source has no network code: no download, no HTTP client", () =>
+            {
+                var t = typeof(RepoClient); var all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+                Assert(t.IsAbstract && t.IsSealed && t.GetMethod("Download", all) == null &&
+                    !t.GetFields(all).Any(field => typeof(HttpClient).IsAssignableFrom(field.FieldType) || typeof(HttpMessageHandler).IsAssignableFrom(field.FieldType)),
+                    "a download path came back");
+            });
+            Test("complete bundle beside the app installs from disk", () =>
             {
                 var bundled = Path.Combine(root, "bundled");
                 var payload = Paths.Inside(bundled, release.id + "/WuWa-VR-Launcher.zip");
                 Directory.CreateDirectory(Path.GetDirectoryName(payload)); File.Copy(zip, payload);
-                var handler = new FixtureHttp(File.ReadAllBytes(zip));
-                using (var client = new RepoClient(handler))
-                {
-                    var archive = client.Download(release, Path.Combine(root, "unused-cache"), null, CancellationToken.None, bundled).GetAwaiter().GetResult();
-                    Assert(archive == payload && handler.Requests == 0, "bundle unexpectedly downloaded");
-                    var local = new PackageStore(Path.Combine(root, "offline-install"));
-                    var item = local.Install(archive, release, CancellationToken.None);
-                    PackageStore.Verify(local.Folder(item), release, CancellationToken.None);
-                }
+                var archive = RepoClient.LocalArchive(release, Path.Combine(root, "unused-cache"), CancellationToken.None, bundled);
+                Assert(archive == payload, "bundle beside the app was not used");
+                var local = new PackageStore(Path.Combine(root, "offline-install"));
+                var item = local.Install(archive, release, CancellationToken.None);
+                PackageStore.Verify(local.Folder(item), release, CancellationToken.None);
             });
-            Test("corrupt bundle is rejected without altering it or falling back silently", () =>
+            Test("corrupt bundle is rejected without altering it", () =>
             {
                 var bundled = Path.Combine(root, "bad-bundle");
                 var payload = Paths.Inside(bundled, release.id + "/WuWa-VR-Launcher.zip");
                 Directory.CreateDirectory(Path.GetDirectoryName(payload));
                 var bytes = File.ReadAllBytes(zip); bytes[0] ^= 1; File.WriteAllBytes(payload, bytes);
-                var handler = new FixtureHttp(File.ReadAllBytes(zip));
-                using (var client = new RepoClient(handler))
-                    Reject(() => client.Download(release, Path.Combine(root, "bad-bundle-cache"), null, CancellationToken.None, bundled).GetAwaiter().GetResult(), "corrupt bundle accepted");
-                Assert(handler.Requests == 0 && File.ReadAllBytes(payload).SequenceEqual(bytes), "corrupt local source was changed or ignored");
+                Reject(() => RepoClient.LocalArchive(release, Path.Combine(root, "bad-bundle-cache"), CancellationToken.None, bundled), "corrupt bundle accepted");
+                Assert(File.ReadAllBytes(payload).SequenceEqual(bytes), "corrupt local source was changed");
             });
-            Test("missing selected bundle uses the normal download path", () =>
+            Test("without a local package nothing is found and nothing is fetched", () =>
             {
-                var handler = new FixtureHttp(File.ReadAllBytes(zip));
-                using (var client = new RepoClient(handler))
-                {
-                    var archive = client.Download(release, Path.Combine(root, "bundle-fallback"), null, CancellationToken.None, Path.Combine(root, "no-bundle")).GetAwaiter().GetResult();
-                    Assert(handler.Requests == 1 && RepoClient.Hash(archive) == release.sha256, "missing bundle did not download");
-                }
+                Assert(RepoClient.LocalArchive(release, Path.Combine(root, "empty-cache"), CancellationToken.None, Path.Combine(root, "no-bundle")) == null,
+                    "a package appeared without being on disk");
             });
-            Test("cancelled bundled acquisition never installs or requests a download", () =>
+            Test("a corrupt cached package is dropped, never installed", () =>
             {
-                var handler = new FixtureHttp(File.ReadAllBytes(zip));
-                using (var client = new RepoClient(handler)) using (var cancel = new CancellationTokenSource())
+                string cache = Path.Combine(root, "corrupt-cache"); Directory.CreateDirectory(cache);
+                string cached = Path.Combine(cache, release.sha256 + ".zip"); var bytes = File.ReadAllBytes(zip); bytes[10] ^= 1; File.WriteAllBytes(cached, bytes);
+                Assert(RepoClient.LocalArchive(release, cache, CancellationToken.None) == null && !File.Exists(cached), "corrupt cache file was used or kept");
+            });
+            Test("cancelled local acquisition never installs", () =>
+            {
+                using (var cancel = new CancellationTokenSource())
                 {
                     cancel.Cancel();
-                    try { client.Download(release, Path.Combine(root, "cancelled-bundle"), null, cancel.Token, Path.Combine(root, "bundled")).GetAwaiter().GetResult(); throw new Exception("cancel ignored"); }
-                    catch (OperationCanceledException) { Assert(handler.Requests == 0, "cancelled request sent"); }
+                    try { RepoClient.LocalArchive(release, Path.Combine(root, "cancelled-bundle"), cancel.Token, Path.Combine(root, "bundled")); throw new Exception("cancel ignored"); }
+                    catch (OperationCanceledException) { }
                 }
             });
-            Test("restart when server ignores Range", () => DownloadTest(zip, true));
-            Test("truncated response retained for retry", () =>
+            Test("a chosen ZIP is copied into the cache and verified there", () =>
             {
-                string cache = Path.Combine(root, "truncated");
-                using (var client = new RepoClient(new FixtureHttp(File.ReadAllBytes(zip), truncate: true)))
-                {
-                    try { client.Download(release, cache, null, CancellationToken.None).GetAwaiter().GetResult(); throw new Exception("truncated response accepted"); }
-                    catch (IOException) { Assert(new FileInfo(Path.Combine(cache, release.sha256 + ".zip.partial")).Length == 5000, "partial not kept"); }
-                }
+                string cache = Path.Combine(root, "import-cache"), chosen = Path.Combine(root, "import-source", "WuWa-VR-Launcher.zip");
+                Directory.CreateDirectory(Path.GetDirectoryName(chosen)); File.Copy(zip, chosen);
+                var imported = RepoClient.Import(release, chosen, cache, CancellationToken.None);
+                Assert(imported == Paths.Inside(cache, release.sha256 + ".zip") && RepoClient.Hash(imported) == release.sha256 && File.Exists(chosen) &&
+                    !File.Exists(imported + ".partial"), "chosen ZIP not copied and verified, or the original was moved");
+                Assert(RepoClient.LocalArchive(release, cache, CancellationToken.None) == imported, "imported package not found again");
             });
-            Test("reject incorrect resume offset", () =>
+            Test("a chosen ZIP that is not the version is never promoted to the cache", () =>
             {
-                string cache = Path.Combine(root, "bad-range"); Directory.CreateDirectory(cache); File.WriteAllBytes(Path.Combine(cache, release.sha256 + ".zip.partial"), File.ReadAllBytes(zip).Take(1000).ToArray());
-                using (var client = new RepoClient(new FixtureHttp(File.ReadAllBytes(zip), badRange: true))) Reject(() => client.Download(release, cache, null, CancellationToken.None).GetAwaiter().GetResult(), "bad resume accepted");
+                string cache = Path.Combine(root, "bad-import"); var bad = Release("test-v1", zip); bad.sha256 = new string('0', 64);
+                Reject(() => RepoClient.Import(bad, zip, cache, CancellationToken.None), "mismatched ZIP accepted");
+                Assert(!Directory.Exists(cache) || !Directory.GetFiles(cache).Any(), "mismatched ZIP retained as installable");
+                Reject(() => RepoClient.Import(release, Path.Combine(root, "no-such.zip"), cache, CancellationToken.None), "missing ZIP accepted");
             });
-            Test("checksum failure never promoted to cache", () =>
-            {
-                string cache = Path.Combine(root, "bad-sha"); var bad = Release("test-v1", zip); bad.sha256 = new string('0', 64);
-                using (var client = new RepoClient(new FixtureHttp(File.ReadAllBytes(zip)))) Reject(() => client.Download(bad, cache, null, CancellationToken.None).GetAwaiter().GetResult(), "bad hash accepted");
-                Assert(!Directory.GetFiles(cache).Any(), "bad download retained as installable");
-            });
-            Test("local candidate installs its verified bundle without HTTP", () =>
+            Test("local candidate installs its verified bundle from disk", () =>
             {
                 var archive = MakePackage("candidate-test"); var r = Candidate(archive);
                 string bundled = Path.Combine(root, "candidate-bundle"), payload = Paths.Inside(bundled, r.id + "/WuWa-VR-Launcher.zip");
                 Directory.CreateDirectory(Path.GetDirectoryName(payload)); File.Copy(archive, payload);
-                var handler = new FixtureHttp(new byte[0]);
-                using (var client = new RepoClient(handler))
-                {
-                    var found = client.Download(r, Path.Combine(root, "candidate-cache"), null, CancellationToken.None, bundled).GetAwaiter().GetResult();
-                    var local = new PackageStore(Path.Combine(root, "candidate-installed"));
-                    local.Install(found, r, CancellationToken.None);
-                    Assert(local.Selected.release.channel == "candidate" && handler.Requests == 0, "candidate was published or downloaded");
-                }
+                var found = RepoClient.LocalArchive(r, Path.Combine(root, "candidate-cache"), CancellationToken.None, bundled);
+                var local = new PackageStore(Path.Combine(root, "candidate-installed"));
+                local.Install(found, r, CancellationToken.None);
+                Assert(local.Selected.release.channel == "candidate", "candidate was not installed from its bundle");
             });
-            Test("missing local candidate never attempts a public download", () =>
+            Test("missing local candidate is not found", () =>
             {
-                var handler = new FixtureHttp(new byte[0]);
-                using (var client = new RepoClient(handler))
-                    Reject(() => client.Download(Candidate(zip), Path.Combine(root, "missing-candidate"), null, CancellationToken.None).GetAwaiter().GetResult(), "candidate downloaded");
-                Assert(handler.Requests == 0, "missing candidate caused network request");
+                Assert(RepoClient.LocalArchive(Candidate(zip), Path.Combine(root, "missing-candidate"), CancellationToken.None) == null, "missing candidate appeared");
             });
             Test("candidate cannot advertise a public release URL", () =>
             {
