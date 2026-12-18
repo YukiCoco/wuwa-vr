@@ -60,7 +60,7 @@ class RecordingParts(unittest.TestCase):
         self.run_with(['game_exited'])
         self.assertEqual(len(self.calls), 1)
 
-    def test_simulator_without_end_reason_records_one_part(self):
+    def test_missing_end_reason_records_one_part(self):
         self.run_with([None])
         self.assertEqual(len(self.calls), 1)
 

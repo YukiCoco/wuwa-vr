@@ -131,14 +131,26 @@ class RecorderCommand(unittest.TestCase):
             source, command = recorder.recorder_command(self.args(Path(d)), client)
             self.assertNotIn('--sound', command)
 
-    def test_simulator_stops_at_1280(self):
+    def simulator_client(self, d, status):
+        client = types.SimpleNamespace(pid=42, simulator=Path(d) / 'sim', created=0)
+        client.simulator.mkdir()
+        (client.simulator / 'runtime_status.json').write_text(json.dumps(status), encoding='utf-8')
+        return client
+
+    def test_simulator_source_is_refused(self):
+        # OpenXR Simulator recording (wuwa-simulator-recorder.exe) is not included: nothing starts.
         with tempfile.TemporaryDirectory() as d:
             client = types.SimpleNamespace(pid=42, simulator=Path(d) / 'sim', created=0)
-            client.simulator.mkdir()
-            (client.simulator / 'runtime_status.json').write_text('{}', encoding='utf-8')
-            with patch.object(recorder.live, 'fresh_json', return_value={'runtime_pid': 42, 'video_stream_version': 1}):
-                with self.assertRaisesRegex(RuntimeError, '1280'):
-                    recorder.recorder_command(self.args(Path(d), eye_width=1536, source='auto'), client)
+            with self.assertRaisesRegex(RuntimeError, 'not included'):
+                recorder.recorder_command(self.args(Path(d), source='simulator'), client)
+
+    def test_auto_refuses_a_game_on_the_simulator(self):
+        status = {'runtime_pid': 42, 'video_stream_version': 1}
+        with tempfile.TemporaryDirectory() as d:
+            client = self.simulator_client(d, status)
+            with patch.object(recorder.live, 'fresh_json', return_value=status):
+                with self.assertRaisesRegex(RuntimeError, 'not included'):
+                    recorder.recorder_command(self.args(Path(d), source='auto'), client)
 
     def test_one_eye_flag_goes_first(self):
         with tempfile.TemporaryDirectory() as d:
@@ -151,23 +163,31 @@ class RecorderCommand(unittest.TestCase):
                 self.assertTrue(command[3].endswith('openvr_api.dll'))
                 self.assertFalse(any(c.startswith(('--showcase', '--pitch')) for c in command))
 
-    def test_simulator_refuses_one_eye(self):
+    def test_auto_refuses_an_older_simulator_preview(self):
+        # A pre-video simulator status has no PID; it is never treated as SteamVR.
+        status = {'frame_count': 9, 'preview_width': 640, 'preview_height': 360, 'session_state': 'focused'}
         with tempfile.TemporaryDirectory() as d:
-            client = types.SimpleNamespace(pid=42, simulator=Path(d) / 'sim', created=0)
-            client.simulator.mkdir()
-            (client.simulator / 'runtime_status.json').write_text('{}', encoding='utf-8')
-            with patch.object(recorder.live, 'fresh_json', return_value={'runtime_pid': 42, 'video_stream_version': 1}):
-                with self.assertRaisesRegex(RuntimeError, 'needs SteamVR'):
-                    recorder.recorder_command(self.args(Path(d), style='right_eye', source='auto'), client)
-
-    def test_simulator_refuses_showcase(self):
-        with tempfile.TemporaryDirectory() as d:
-            client = types.SimpleNamespace(pid=42, simulator=Path(d) / 'sim', created=0)
-            client.simulator.mkdir()
-            (client.simulator / 'runtime_status.json').write_text('{}', encoding='utf-8')
-            with patch.object(recorder.live, 'fresh_json', return_value={'runtime_pid': 42, 'video_stream_version': 1}):
-                with self.assertRaisesRegex(RuntimeError, 'needs SteamVR'):
+            client = self.simulator_client(d, status)
+            with patch.object(recorder.live, 'fresh_json', return_value=status):
+                with self.assertRaisesRegex(RuntimeError, 'not included'):
                     recorder.recorder_command(self.args(Path(d), style='showcase', source='auto'), client)
+
+    def test_auto_records_steamvr_beside_another_process_simulator(self):
+        status = {'runtime_pid': 7, 'video_stream_version': 1}
+        with tempfile.TemporaryDirectory() as d:
+            client = self.simulator_client(d, status)
+            with patch.object(recorder.live, 'fresh_json', return_value=status):
+                source, command = recorder.recorder_command(self.args(Path(d), source='auto'), client)
+            self.assertEqual(source, 'steamvr')
+            self.assertTrue(command[0].endswith('wuwa-recorder.exe'))
+
+    def test_explicit_steamvr_ignores_a_simulator_preview(self):
+        status = {'runtime_pid': 42, 'video_stream_version': 1}
+        with tempfile.TemporaryDirectory() as d:
+            client = self.simulator_client(d, status)
+            with patch.object(recorder.live, 'fresh_json', return_value=status):
+                source, command = recorder.recorder_command(self.args(Path(d), style='right_eye', source='steamvr'), client)
+            self.assertEqual((source, command[1]), ('steamvr', '--eye=right'))
 
     def test_unknown_style_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -177,6 +197,14 @@ class RecorderCommand(unittest.TestCase):
 
 
 class LauncherJob(unittest.TestCase):
+    def test_simulator_source_is_refused_before_anything_starts(self):
+        # Recording is SteamVR only; wuwa-simulator-recorder.exe is not shipped.
+        with patch.object(player, 'processes', side_effect=AssertionError('process list read')):
+            with self.assertRaisesRegex(ValueError, 'not included'):
+                player.start_recording(source='simulator')
+            with self.assertRaisesRegex(ValueError, 'not included'):
+                player.record_playtest(source='simulator')
+
     def test_style_reaches_every_part(self):
         with tempfile.TemporaryDirectory(prefix='WuWa showcase job ') as d:
             root = Path(d)

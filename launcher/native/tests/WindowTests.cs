@@ -128,7 +128,7 @@ public static class WindowTests
         public Dictionary<string, object> Status = new Dictionary<string, object> {
             { "openxr", new Dictionary<string, object> { { "available", true }, { "name", "Fixture headset" }, { "isSimulator", false }, { "launchReady", true } } },
             { "game", new Dictionary<string, object> { { "saved", true }, { "mode", "manual" }, { "launcher", "" }, { "problem", "" } } },
-            { "job", new Dictionary<string, object> { { "running", false } } }, { "recording", new Dictionary<string, object> { { "running", false }, { "available", true }, { "sources", new Dictionary<string, object> { { "simulator", true }, { "steamvr", true } } } } },
+            { "job", new Dictionary<string, object> { { "running", false } } }, { "recording", new Dictionary<string, object> { { "running", false }, { "available", true }, { "sources", new Dictionary<string, object> { { "steamvr", true } } } } },
             { "gameRunning", false }, { "injectorRunning", false }
         };
         public HelperHttp(PackageStore store) { this.store = store; }
@@ -212,7 +212,7 @@ public static class WindowTests
                             new[] { "50", "75", "100", "150", "200", "300" }.Contains(Json.Text(capture, "micVolume")) &&
                             new[] { "30", "45", "60" }.Contains(Json.Text(capture, "fps")) &&
                             new[] { "720", "1024", "1280", "1536", "2048" }.Contains(Json.Text(capture, "eyeWidth")) &&
-                            new[] { "auto", "steamvr", "simulator" }.Contains(Json.Text(capture, "source")), "invalid recording options sent");
+                            new[] { "auto", "steamvr" }.Contains(Json.Text(capture, "source")), "invalid recording options sent");
                         RecordStarts++;
                         if (RejectRecordStart) return Reply(new { error = "Fixture recorder unavailable" }, HttpStatusCode.BadRequest);
                         Json.Child(Status, "recording")["running"] = true;
@@ -496,6 +496,8 @@ public static class WindowTests
                     { "message", "Fixture attached launch awaiting Play" }, { "code", running ? null : (object)4 }, { "output", "Fixture attached launch failed before restart" } };
                 Set(w, "status", new Dictionary<string, object>());
                 Load(w);
+                // Opening the app checks nothing by itself: no release-list request, the bundled list stays.
+                Check(f.Downloads.Requests == 0 && Field<TextBlock>(w, "catalogState").Text == new Strings()["catalogBundled"], "opening the app checked for updates by itself");
                 string feedback = Field<TextBlock>(w, "operationText").Text;
                 Check(feedback.Contains(running ? "awaiting Play" : "failed before restart"), "startup discovery concealed existing backend job");
                 if (!running) Check(Field<Expander>(w, "feedbackPanel").IsExpanded && Field<TextBox>(w, "details").Text.Contains("failed before restart"), "startup failed job lost its details");
@@ -626,17 +628,19 @@ public static class WindowTests
             {
                 var w = f.Window; Connect(w); f.Http.Status["gameRunning"] = true;
                 var capture = Json.Child(f.Http.Status, "recording"); var sources = Json.Child(capture, "sources");
-                sources["steamvr"] = false; sources["simulator"] = true; Refresh(w);
+                // SteamVR is the only capture source: the OpenXR Simulator recorder is not included.
+                Check(Field<ComboBox>(w, "source").Items.Count == 2, "a simulator capture source is still offered");
+                sources["steamvr"] = false; Refresh(w);
                 Field<ComboBox>(w, "source").SelectedIndex = 1;
                 Check(!Button(w, "recordStart").IsEnabled && Field<TextBlock>(w, "recordingState").Text == new Strings()["recordUnavailable"], "missing selected SteamVR recorder accepted");
-                Field<ComboBox>(w, "source").SelectedIndex = 2;
-                Check(Button(w, "recordStart").IsEnabled && Field<TextBlock>(w, "recordingState").Text == new Strings()["recordReady"], "available simulator source ignored or live readiness overstated");
-                sources["simulator"] = false; sources["steamvr"] = true; Refresh(w);
-                Check(!Button(w, "recordStart").IsEnabled, "missing selected simulator recorder accepted");
-                Field<ComboBox>(w, "source").SelectedIndex = 0; Check(Button(w, "recordStart").IsEnabled, "automatic source ignored available recorder");
-                sources["steamvr"] = false; Refresh(w); Check(!Button(w, "recordStart").IsEnabled, "automatic source accepted no packaged recorders");
+                Field<ComboBox>(w, "source").SelectedIndex = 0; Check(!Button(w, "recordStart").IsEnabled, "automatic source accepted no packaged recorders");
+                sources["steamvr"] = true; Refresh(w);
+                Check(Button(w, "recordStart").IsEnabled && Field<TextBlock>(w, "recordingState").Text == new Strings()["recordReady"], "automatic source ignored the SteamVR recorder or live readiness overstated");
+                Field<ComboBox>(w, "source").SelectedIndex = 1; Check(Button(w, "recordStart").IsEnabled, "selected SteamVR recorder ignored");
+                Json.Child(f.Http.Status, "openxr")["isSimulator"] = true; Refresh(w);
+                Check(!Button(w, "recordStart").IsEnabled && Field<TextBlock>(w, "recordingState").Text == new Strings()["recordUnavailable"], "recording offered on the simulator, which has no recorder");
                 Check(f.Http.RecordStarts == 0, "source discovery started actual capture");
-                Console.WriteLine("PASS WINDOW recording source changes refresh capability gates and defer live-source confirmation (fake HTTP only)");
+                Console.WriteLine("PASS WINDOW recording is SteamVR only; source and runtime changes refresh the capability gate (fake HTTP only)");
             }
             using (var f = new Fixture(root))
             {
@@ -797,44 +801,29 @@ public static class WindowTests
                 Check(Button(w, "updatePackage").Visibility == Visibility.Visible &&
                     Convert.ToString(Button(w, "updatePackage").Content) == String.Format(new Strings()["updatePackageTo"], "1.1.0 beta") &&
                     f.Store.Selected.release.id == f.B.release.id, "VR package update is hidden or silently migrated rollback selection");
-                Check(Invoke(w, "AutoPackageUpdate") == null, "a test build installed from a candidate bundle was offered an automatic update");
-                Await(w, "AutoUpdatePackage");
-                Check(f.Store.Selected.release.id == f.B.release.id && f.Downloads.Requests == 0 && f.Http.Launches == 0, "a test build was replaced automatically");
+                Check(Invoke(w, "OfferedPackageUpdate") == null, "a test build installed from a candidate bundle was offered an update at Launch in VR");
+                Check(f.Store.Selected.release.id == f.B.release.id && f.Downloads.Requests == 0 && f.Http.Launches == 0, "a test build was replaced");
                 Check(Convert.ToString(Button(w, "launch").Content) == new Strings()["launch"], "an available update replaced Play");
-                Console.WriteLine("PASS WINDOW step 02 names the VR package update; test builds are never replaced automatically");
+                Console.WriteLine("PASS WINDOW step 02 names the VR package update; test builds are never offered or replaced");
             }
-            foreach (string state in new[] { "idle", "gameRunning", "alreadyInstalled", "otherGameVersion" })
+            // There is no automatic package update: a newer public package for the same game version (in the
+            // list and the download cache) waits for the player's click on Update in the VR mod row.
             using (var f = new Fixture(root, publicBetas: true))
             {
                 var w = f.Window;
-                // B (public beta) is in use; C is a newer public beta in the list and the download cache.
                 var c = f.Package("c", "2099-01-01T00:00:00Z");
-                if (state == "otherGameVersion") c.gameVersion = "3.8";
-                if (state == "alreadyInstalled") { f.Store.Install(Path.Combine(f.Store.Cache, c.sha256 + ".zip"), c, CancellationToken.None); f.Store.Select(f.B); }
                 Field<Catalog>(w, "catalog").releases.Add(c);
-                Connect(w);
-                if (state == "gameRunning") { f.Http.Status["gameRunning"] = true; Refresh(w); }
+                Connect(w); Refresh(w);
                 int installedBefore = f.Store.State.installed.Count;
-                Await(w, "AutoUpdatePackage");
-                if (state == "idle")
-                {
-                    Check(f.Store.Selected.release.id == c.id && f.Store.State.previous == f.B.folder && f.Downloads.Requests == 0 && f.Http.Launches == 0,
-                        "newer public package was not installed while idle, lost the previous one, or launched");
-                    Check(Field<TextBlock>(w, "operationText").Text == String.Format(new Strings()["packageAutoUpdated"], c.DisplayLabel, f.B.release.DisplayLabel) &&
-                        Button(w, "rollbackPackage").Visibility == Visibility.Visible && Button(w, "updatePackage").Visibility == Visibility.Collapsed,
-                        "automatic update did not explain itself or offer Back");
-                }
-                else
-                {
-                    Check(f.Store.Selected.release.id == f.B.release.id && f.Store.State.installed.Count == installedBefore && f.Http.Launches == 0,
-                        state + ": package changed automatically");
-                    Check(Button(w, "updatePackage").Visibility == Visibility.Visible, state + ": manual update not offered");
-                    if (state == "gameRunning") Check(Field<TextBlock>(w, "operationText").Text == new Strings()["packageUpdateLater"], "deferred update not explained");
-                }
-                Await(w, "AutoUpdatePackage");
-                Check(f.Http.Launches == 0 && f.Store.State.installed.Count(i => i.release.id == c.id) == (state == "idle" || state == "alreadyInstalled" ? 1 : 0),
-                    state + ": automatic update repeated in one session");
-                Console.WriteLine("PASS WINDOW automatic public package update: " + state + " (local cache and fake HTTP only)");
+                Check(f.Store.Selected.release.id == f.B.release.id && f.Store.State.installed.Count == installedBefore && f.Http.Launches == 0,
+                    "a VR package changed without the player asking");
+                Check(Button(w, "updatePackage").Visibility == Visibility.Visible, "manual package update not offered");
+                Click(w, Button(w, "updatePackage"));
+                Check(f.Store.Selected.release.id == c.id && f.Store.State.previous == f.B.folder && f.Downloads.Requests == 0 && f.Http.Launches == 0,
+                    "Update did not install from the cache, lost the previous version, or launched");
+                Check(Button(w, "rollbackPackage").Visibility == Visibility.Visible && Button(w, "updatePackage").Visibility == Visibility.Collapsed,
+                    "after a manual update, Back is missing or Update still shown");
+                Console.WriteLine("PASS WINDOW VR package updates only on request (local cache and fake HTTP only)");
             }
             // Launch in VR offers a waiting package update once per version per session, and never blocks.
             foreach (string state in new[] { "launchCurrent", "cancel", "updateFirst", "rolledBack", "testBuild" })

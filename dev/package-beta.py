@@ -20,6 +20,9 @@ from pathlib import Path
 
 SKIP_TOP = {"diagnostic-source", "READ-ME-FIRST.txt", "PLAYTEST.txt", "manifest.json", "SHA256SUMS.txt"}
 RUNTIME_CREATED = {"Custom_UEVR_Injector.txt", "registration.json", "wuwa-builds.archived.json"}
+# Never shipped, even when the source package still has it: the OpenXR Simulator recorder has no source
+# in this repository, and recording is SteamVR only (launcher/dev/record-wuwa.py).
+REMOVED_TOOLS = {"wuwa-simulator-recorder.exe"}
 
 
 def sha256(path: Path) -> str:
@@ -81,6 +84,8 @@ def main() -> int:
             skipped |= {n for n in names if n != keep_runtime}
         elif rel == Path("app/builds"):
             skipped |= {n for n in names if n != keep_seed}
+        elif rel == Path("app/dev-tools"):
+            skipped |= {n for n in names if n in REMOVED_TOOLS}
         return skipped
 
     shutil.copytree(src, pkg, ignore=ignore)

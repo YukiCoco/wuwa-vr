@@ -1,4 +1,4 @@
-"""Record SteamVR or updated simulator stereo video with a separate motion replay.
+"""Record SteamVR stereo video with a separate motion replay. (OpenXR Simulator recording is not included.)
 
 Ordinary recording is passive. An explicit --input-plan can add a bounded
 controller test sequence on a supporting backend; it is never enabled by default.
@@ -181,8 +181,7 @@ def make_replay(folder: Path):
     return report
 
 
-# Pixels per eye. 1536 and 2048 are SteamVR only: 2048 makes a 4096x2048 side-by-side video, the
-# widest H.264 allows; the simulator recorder stops at 1280.
+# Pixels per eye. 2048 makes a 4096x2048 side-by-side video, the widest H.264 allows.
 EYE_WIDTHS = (720, 1024, 1280, 1536, 2048)
 # Recording styles and the video each one writes. left_eye / right_eye: that eye's whole view, as wide as the
 # side-by-side video's (the showcase crop gives up some for its 16:9 shape and steadying room).
@@ -190,73 +189,61 @@ STYLES = ('sbs', 'showcase', 'left_eye', 'right_eye')
 VIDEO = {'sbs': 'clean-sbs.mp4', 'showcase': 'showcase.mp4', 'left_eye': 'left-eye.mp4', 'right_eye': 'right-eye.mp4'}
 
 
+SIMULATOR_NOT_RECORDED=('Recording through the OpenXR Simulator is not included in this build. '
+    'Launch WuWa through SteamVR to record. Nothing was recorded.')
+
+
+def simulator_session(client):
+    """True when the OpenXR Simulator renders this game process: a current status naming its PID, or an
+    older preview build's fresh status without PID identity (never treated as SteamVR)."""
+    path=client.simulator/'runtime_status.json'
+    try:
+        runtime=live.fresh_json(path)
+        if path.stat().st_mtime < client.created: return False
+    except (OSError,ValueError,RuntimeError): return False
+    legacy=('runtime_pid' not in runtime and
+        all(key in runtime for key in ('frame_count','preview_width','preview_height','session_state')))
+    return legacy or runtime.get('runtime_pid') == client.pid
+
+
 def recorder_command(args, client):
     source=getattr(args,'source','auto')
-    if source not in ('auto','steamvr','simulator'): raise ValueError('Choose auto, steamvr or simulator recording')
+    if source=='simulator': raise RuntimeError(SIMULATOR_NOT_RECORDED)
+    if source not in ('auto','steamvr'): raise ValueError('Choose auto or steamvr recording')
     style=getattr(args,'style','sbs')
     if style not in STYLES: raise ValueError('Choose the sbs, showcase, left_eye or right_eye recording style')
-    runtime=None
-    legacy_simulator=False
-    if source != 'steamvr':
-        path=client.simulator/'runtime_status.json'
-        try:
-            runtime=live.fresh_json(path)
-            # Pre-video simulator builds publish a fresh preview status without
-            # PID identity. Do not treat that as SteamVR, or capture an unbound
-            # process. Give an actionable upgrade message before starting any
-            # motion lease or encoder. Explicit SteamVR remains available when
-            # another app owns this legacy preview.
-            legacy_simulator=('runtime_pid' not in runtime and
-                all(key in runtime for key in ('frame_count','preview_width','preview_height','session_state')) and
-                path.stat().st_mtime >= client.created)
-            if runtime.get('runtime_pid') != client.pid or path.stat().st_mtime < client.created:
-                runtime=None
-        except (OSError,ValueError,RuntimeError): runtime=None
-    if legacy_simulator:
-        raise RuntimeError('An older OpenXR Simulator is running without video capture. Close WuWa and its injector, '
-            'choose Use this package\'s simulator in the launcher, then relaunch. '
-            'Updating the WuWa backend alone does not update the active simulator. No runtime was changed.')
-    if source=='simulator' or (source=='auto' and runtime is not None):
-        if runtime is None: raise RuntimeError('No current simulator status for this game process')
-        # The showcase view steadies with the headset pose each frame was rendered with, and the one-eye video
-        # reads one eye's mirror: SteamVR only.
-        if style!='sbs': raise RuntimeError('The showcase or one-eye video needs SteamVR; the OpenXR Simulator records side by side only')
-        if args.eye_width > 1280: raise RuntimeError('The OpenXR Simulator records up to 1280 px per eye; 1536 and 2048 need SteamVR')
-        if runtime.get('video_stream_version') != 1:
-            raise RuntimeError('This simulator needs the recording update; no runtime was changed')
-        exe=Path(getattr(args,'simulator_recorder',ROOT/'dev-tools/wuwa-simulator-recorder.exe')).resolve()
-        if not exe.is_file(): raise ValueError('wuwa-simulator-recorder.exe is missing')
-        prefix=[str(exe)]; source='simulator'
-    else:
-        exe=args.recorder.resolve(); openvr=args.openvr.resolve()
-        if not exe.is_file(): raise ValueError('wuwa-recorder.exe is missing')
-        if not openvr.is_file(): raise ValueError('openvr_api.dll is missing')
-        # --pitch: where the showcase view looks, in degrees (negative below the head); absent, the recorder's default.
-        pitch=getattr(args,'pitch',None)
-        if pitch is not None and (type(pitch) is not int or not -40<=pitch<=20): raise ValueError('Choose a showcase pitch of -40..20 degrees')
-        flags=(['--showcase']+([f'--pitch={pitch}'] if pitch is not None else [])) if style=='showcase' else []
-        # --eye: that eye's whole view (the side-by-side field of view) as one picture, not steadied.
-        if style in ('left_eye','right_eye'): flags=['--eye='+style.split('_')[0]]
-        # --sound: what the PC plays (the headset's output while SteamVR runs) as an AAC track.
-        if getattr(args,'sound',False): flags.append('--sound')
-        # --microphone: a microphone mixed into that track, and alone as microphone.wav ('default' or a Windows ID).
-        microphone=getattr(args,'microphone','') or ''
-        if microphone:
-            volume=getattr(args,'mic_volume',100)
-            if not MICROPHONE.fullmatch(microphone): raise ValueError('Choose a microphone from the list')
-            if type(volume) is not int or not 0<=volume<=300: raise ValueError('Choose a microphone volume of 0..300 percent')
-            flags+=['--microphone='+microphone,f'--mic-volume={volume}']
-        # --sound-files: each source also alone beside the video (game.wav, microphone.wav), raw, for edits.
-        if getattr(args,'sound_files',False) and (getattr(args,'sound',False) or microphone): flags.append('--sound-files')
-        # --min-game-fps / --slow-seconds (1.2.7): end the part when the game's own frame rate, averaged over that many
-        # seconds of the time it holds the scene, stays under that (end_reason slow_game). 0: off.
-        slow=getattr(args,'min_game_fps',0) or 0
-        if slow:
-            seconds=getattr(args,'slow_seconds',20)
-            if type(slow) is not int or not 1<=slow<=60: raise ValueError('Choose 1..60 fps for the slow-game stop')
-            if type(seconds) is not int or not 5<=seconds<=300: raise ValueError('Choose 5..300 seconds for the slow-game stop')
-            flags+=[f'--min-game-fps={slow}',f'--slow-seconds={seconds}']
-        prefix=[str(exe)]+flags+[str(openvr)]; source='steamvr'
+    # Auto refuses a game on the simulator before any motion lease or encoder starts, instead of pointing the
+    # SteamVR recorder at it. Explicit SteamVR stays available when another app owns a simulator preview.
+    if source=='auto' and simulator_session(client): raise RuntimeError(SIMULATOR_NOT_RECORDED)
+    exe=args.recorder.resolve(); openvr=args.openvr.resolve()
+    if not exe.is_file(): raise ValueError('wuwa-recorder.exe is missing')
+    if not openvr.is_file(): raise ValueError('openvr_api.dll is missing')
+    # --pitch: where the showcase view looks, in degrees (negative below the head); absent, the recorder's default.
+    pitch=getattr(args,'pitch',None)
+    if pitch is not None and (type(pitch) is not int or not -40<=pitch<=20): raise ValueError('Choose a showcase pitch of -40..20 degrees')
+    flags=(['--showcase']+([f'--pitch={pitch}'] if pitch is not None else [])) if style=='showcase' else []
+    # --eye: that eye's whole view (the side-by-side field of view) as one picture, not steadied.
+    if style in ('left_eye','right_eye'): flags=['--eye='+style.split('_')[0]]
+    # --sound: what the PC plays (the headset's output while SteamVR runs) as an AAC track.
+    if getattr(args,'sound',False): flags.append('--sound')
+    # --microphone: a microphone mixed into that track, and alone as microphone.wav ('default' or a Windows ID).
+    microphone=getattr(args,'microphone','') or ''
+    if microphone:
+        volume=getattr(args,'mic_volume',100)
+        if not MICROPHONE.fullmatch(microphone): raise ValueError('Choose a microphone from the list')
+        if type(volume) is not int or not 0<=volume<=300: raise ValueError('Choose a microphone volume of 0..300 percent')
+        flags+=['--microphone='+microphone,f'--mic-volume={volume}']
+    # --sound-files: each source also alone beside the video (game.wav, microphone.wav), raw, for edits.
+    if getattr(args,'sound_files',False) and (getattr(args,'sound',False) or microphone): flags.append('--sound-files')
+    # --min-game-fps / --slow-seconds (1.2.7): end the part when the game's own frame rate, averaged over that many
+    # seconds of the time it holds the scene, stays under that (end_reason slow_game). 0: off.
+    slow=getattr(args,'min_game_fps',0) or 0
+    if slow:
+        seconds=getattr(args,'slow_seconds',20)
+        if type(slow) is not int or not 1<=slow<=60: raise ValueError('Choose 1..60 fps for the slow-game stop')
+        if type(seconds) is not int or not 5<=seconds<=300: raise ValueError('Choose 5..300 seconds for the slow-game stop')
+        flags+=[f'--min-game-fps={slow}',f'--slow-seconds={seconds}']
+    prefix=[str(exe)]+flags+[str(openvr)]; source='steamvr'
     return source, prefix+[str(client.pid),str(args.output.resolve()),str(args.seconds),
         str(args.fps),str(args.eye_width),str(args.stop_file.resolve())]
 
@@ -284,7 +271,7 @@ def record(args):
         client.require_foreground = True
         client.assert_focus()
     # Native helpers also bind to the live process. SteamVR refuses an absent
-    # server or a different scene process; the simulator requires its own lease.
+    # server or a different scene process.
     recording=None
     with client.exclusive():
         source, command=recorder_command(args,client)
@@ -353,7 +340,7 @@ def main(argv=None):
     p.add_argument("--min-game-fps",type=int,default=0,help="SteamVR: end the recording when the game averages under this many fps (0: never)")
     p.add_argument("--slow-seconds",type=int,default=20,help="SteamVR: over this many seconds of the time it holds the scene (with --min-game-fps)")
     p.add_argument("--sound-files",action="store_true",help="SteamVR: also save each sound source alone, raw (game.wav, microphone.wav)")
-    p.add_argument("--source",choices=('auto','steamvr','simulator'),default='auto')
+    p.add_argument("--source",choices=('auto','steamvr'),default='auto')
     p.add_argument("--style",choices=STYLES,default='sbs',
                    help="showcase: the left eye as a steadied 16:9 video; left_eye / right_eye: that eye's whole view, "
                         "not steadied (SteamVR only) instead of both eyes side by side")
@@ -362,7 +349,6 @@ def main(argv=None):
     p.add_argument("--stop-file",type=Path)
     p.add_argument("--pitch",type=int,help="showcase: where the view looks, -40..20 degrees (negative below the head; default -12)")
     p.add_argument("--recorder",type=Path,default=ROOT/"dev-tools/wuwa-recorder.exe")
-    p.add_argument("--simulator-recorder",type=Path,default=ROOT/"dev-tools/wuwa-simulator-recorder.exe")
     p.add_argument("--openvr",type=Path,default=ROOT/"dev-tools/openvr_api.dll")
     p.add_argument("--video-only",action="store_true",help="Clean video only for an older backend; no camera telemetry claim")
     p.add_argument('--input-plan',type=Path,help='Developer-only: bounded controller plan JSON with gameplay or game-menu context; requires live-control handover')

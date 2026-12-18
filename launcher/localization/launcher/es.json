@@ -77,7 +77,7 @@
     "start": "Lee y acepta el aviso de riesgo, elige una versión y pulsa Aplicar e iniciar. Acepta el permiso de Windows para la inyección y pulsa Jugar en el lanzador. La ruta probada es el lanzador oficial independiente; la inyección en Steam/Epic sigue sin verificar.",
     "controls": "L3 + R3 abre el menú de WuWa VR. Para ver qué hace cada botón, mantén L3 o LT + RT medio segundo. L3 + B muestra/oculta HUD y menús; L3 + A recentra; L3 + LB cambia el modo HUD/ratón. Cierra el menú antes de usar atajos del juego.",
     "recovery": "Restablecer esta versión guarda una copia y recupera el perfil incluido. Restaurar mis ajustes anteriores recupera tu configuración previa. Para eliminar el mod, restaura el runtime del visor y tus ajustes, detén el lanzador y borra la carpeta extraída.",
-    "recording": "La grabación admite SteamVR y el OpenXR Simulator actualizado. No admite VDXR ni escritorio; el sonido solo se graba con SteamVR. Mantén abierta la vista previa con Both eyes y side-by-side; desactiva Full render. Si usas un simulador antiguo, cámbialo con el botón de runtime después de cerrar el juego.",
+    "recording": "La grabación solo funciona con SteamVR, con sonido si quieres. No admite OpenXR Simulator, VDXR ni escritorio.",
     "scope": "Los controles principales del lanzador y esta guía están traducidos. Algunas descripciones de versiones, herramientas de desarrollo y errores siguen en inglés. Las traducciones son provisionales; esto no cambia el idioma del juego ni de UEVR.",
     "support": "Proyecto gratuito de fans. Las aportaciones son opcionales y no garantizan actualizaciones ni soporte continuo. Código y comentarios: https://github.com/ChronoHaxx/wuwa-vr — apoyo opcional: https://ko-fi.com/chronohax"
   }

@@ -637,10 +637,9 @@ def status():
         "integrity": dict(VERIFY_RESULT),
         "dataFolder": redact(config().data),
         "recording": {"running": RECORDING["running"],
-                      "available": any((config().app / "dev-tools" / name).is_file() for name in
-                                       ('wuwa-recorder.exe','wuwa-simulator-recorder.exe')),
-                      "sources": {"steamvr": (config().app/'dev-tools/wuwa-recorder.exe').is_file(),
-                                  "simulator": (config().app/'dev-tools/wuwa-simulator-recorder.exe').is_file()},
+                      # SteamVR only: OpenXR Simulator recording (wuwa-simulator-recorder.exe) is not included.
+                      "available": (config().app / "dev-tools" / "wuwa-recorder.exe").is_file(),
+                      "sources": {"steamvr": (config().app/'dev-tools/wuwa-recorder.exe').is_file()},
                       "microphones": microphones()},
         "comparisons": {"available": all((config().app / "dev-tools" / name).is_file()
                                           for name in ("steamvr-capture.exe", "openvr_api.dll"))},
@@ -1210,9 +1209,12 @@ def warn_slow_game(min_fps, seconds, fps, where):
     return message
 
 
+RECORD_SOURCE_ERROR = ('Choose auto or SteamVR recording. OpenXR Simulator recording is not included in this build.')
+
+
 def start_recording(video_only=False, fps=30, eye_width=1024, expected_pid=None, source='auto', style='sbs', pitch=None, sound=True,
                     microphone='', mic_volume=100, sound_files=True, slow_fps=SLOW_GAME_FPS, slow_seconds=SLOW_GAME_SECONDS):
-    if source not in ('auto','steamvr','simulator'): raise ValueError('Choose auto, steamvr or simulator recording.')
+    if source not in ('auto','steamvr'): raise ValueError(RECORD_SOURCE_ERROR)
     if style not in RECORD_STYLES: raise ValueError('Choose the side-by-side, showcase or one-eye video.')
     if pitch is not None and (type(pitch) is not int or not -40<=pitch<=20): raise ValueError('Choose a showcase view height of -40..20 degrees.')
     if type(fps) is not int or fps not in (30,45,60): raise ValueError('Choose 30, 45 or 60 fps.')
@@ -1222,11 +1224,10 @@ def start_recording(video_only=False, fps=30, eye_width=1024, expected_pid=None,
     if type(sound_files) is not bool: raise ValueError('Choose whether to save the sound as separate files.')
     check_slow_game(slow_fps, slow_seconds)
     games=[p for p in processes() if p['name'].lower() in ('client-win64-shipping','client-win64-shipping.exe')]
-    if len(games)!=1: raise ValueError('Launch one WuWa instance through SteamVR or the updated simulator before recording.')
+    if len(games)!=1: raise ValueError('Launch one WuWa instance through SteamVR before recording.')
     pid=games[0]['pid']
     if expected_pid is not None and expected_pid!=pid: raise ValueError('Game process changed before recording.')
-    if not any((config().app/'dev-tools'/name).is_file() for name in
-               ('wuwa-recorder.exe','wuwa-simulator-recorder.exe')): raise ValueError('Recorder is not included in this package.')
+    if not (config().app/'dev-tools/wuwa-recorder.exe').is_file(): raise ValueError('Recorder is not included in this package.')
     what={'showcase':'showcase video (one eye, steadied, 16:9)','left_eye':'left-eye video (its whole view)',
           'right_eye':'right-eye video (its whole view)'}.get(style,'stereo video')
     begin_job('recording',f'Recording {what} at a target of {fps} fps (5-minute parts until you stop it)',
@@ -1245,7 +1246,7 @@ def stop_recording(expected_id=None):
 
 def record_playtest(video_only=False, fps=30, eye_width=1024, source='auto', style='sbs', pitch=None, sound=True,
                     microphone='', mic_volume=100, sound_files=True, slow_fps=SLOW_GAME_FPS, slow_seconds=SLOW_GAME_SECONDS):
-    if source not in ('auto','steamvr','simulator'): raise ValueError('Choose auto, steamvr or simulator recording.')
+    if source not in ('auto','steamvr'): raise ValueError(RECORD_SOURCE_ERROR)
     if style not in RECORD_STYLES: raise ValueError('Choose the side-by-side, showcase or one-eye video.')
     if type(fps) is not int or fps not in (30,45,60): raise ValueError('Choose 30, 45 or 60 fps.')
     if type(eye_width) is not int or eye_width not in RECORD_EYE_WIDTHS: raise ValueError('Choose 720, 1024, 1280, 1536 or 2048 pixels per eye.')
@@ -1272,7 +1273,7 @@ def record_playtest(video_only=False, fps=30, eye_width=1024, source='auto', sty
                 RECORDING['folder']=str(folder)
             args=argparse.Namespace(output=folder,seconds=300,stop_file=stop_file,video_only=video_only,
                 recorder=config().app/'dev-tools/wuwa-recorder.exe',openvr=config().app/'dev-tools/openvr_api.dll',
-                simulator_recorder=config().app/'dev-tools/wuwa-simulator-recorder.exe',source=source,
+                source=source,
                 pid=RECORDING.get('pid'),fps=fps,eye_width=eye_width,profile=config().profile,style=style,pitch=pitch,sound=sound,
                 microphone=microphone,mic_volume=mic_volume,sound_files=sound_files,
                 min_game_fps=slow_fps,slow_seconds=slow_seconds)
@@ -1320,8 +1321,7 @@ def recording_snapshot():
     state=('finishing' if rec.get('stopping') else 'recording' if captured else 'starting') if active else (
         'busy' if job['running'] else 'error' if job['kind']=='recording' and job['error'] else
         'saved' if job['kind']=='recording' and job['code']==0 else 'idle')
-    return {'available':any((config().app/'dev-tools'/name).is_file() for name in
-                           ('wuwa-recorder.exe','wuwa-simulator-recorder.exe')),
+    return {'available':(config().app/'dev-tools/wuwa-recorder.exe').is_file(),
             'state':state,'recording_id':rec.get('id',''), 'folder':rec.get('folder',''),
             'message':str(job['output'] if job['error'] else '')[:500], 'microphones':microphones(),
             'stop':dict(RECORDING_STOP)}

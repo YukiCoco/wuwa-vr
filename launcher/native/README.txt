@@ -15,11 +15,11 @@ Launch requires the current installed package's simulator or a valid headset
 runtime. An older package's simulator or a missing/broken runtime blocks launch.
 Close game and injector before switching. Updating never switches automatically.
 
-The launcher app and VR package have separate update status. Update the app;
-when it starts with the game closed, it installs a newer VR package for the
-same game version by itself, and Back to ... in the VR mod row returns to the one you
-had. Test builds are never replaced. Settings, backups, recordings and logs are
-kept. Every published version is in Troubleshooting > Versions & updates.
+The launcher app and VR package have separate update status. Nothing updates or
+checks for updates by itself: use Check for updates in Troubleshooting > Versions
+& updates, then Update in the VR mod row installs a newer VR package and Back to ...
+returns to the one you had. Test builds are never replaced. Settings, backups,
+recordings and logs are kept.
 
 L3 + R3 opens the WuWa VR menu (laser, gamepad or mouse); UEVR's full
 settings: Menu > All settings (classic UEVR menu). Hold both triggers first,
@@ -57,7 +57,8 @@ Steam 通过 Steam 启动；库洛用户还需在库洛启动器点击开始游�
 启动要求当前已选安装包的模拟器或有效的头显运行时。旧包模拟器、缺失或损坏的
 运行时会阻止启动。切换前关闭游戏及注入器；更新应用不会自动更改运行时。
 启动器应用和 VR 包分别显示版本与更新状态。更新应用后，在第 02 步明确选择
-并安装新 VR 包。检查更新不会覆盖当前选择或主动回退。用户数据会保留。
+并安装新 VR 包。启动器不会自动检查或安装更新，需在「故障排查」中手动点击「检查更新」。
+检查更新不会覆盖当前选择或主动回退。用户数据会保留。
 
 L3 + R3 打开鸣潮 VR 菜单（激光、手柄或鼠标）；UEVR 完整设置：Menu > All settings (classic UEVR menu)。
 先按住两个扳机，再点击 R3 切换下一视图（完整 VR、立体屏幕、单目影院），或按住 R3 0.8 秒回到完整 VR。

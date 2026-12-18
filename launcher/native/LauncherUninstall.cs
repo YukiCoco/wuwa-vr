@@ -288,6 +288,8 @@ namespace WuWaVR.Manager
                     }
                     var processes = Process.GetProcesses();
                     try {
+                        // wuwa-simulator-recorder is no longer shipped, but an older installed package kept
+                        // for Back to may still run it; uninstall must not remove files it holds.
                         foreach (var process in processes)
                             if (new[] { "client-win64-shipping", "wuthering waves", "custom_uevr_injector", "uevrinjector", "wuwa-recorder", "wuwa-simulator-recorder" }
                                 .Contains(process.ProcessName.ToLowerInvariant()))

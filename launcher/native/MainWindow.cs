@@ -22,7 +22,6 @@ namespace WuWaVR.Manager
         readonly LauncherBridge bridge;
         readonly RepoClient repo = new RepoClient();
         readonly LauncherUpdateService launcherUpdates;
-        readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
         readonly Strings text = new Strings();
         readonly bool preview;
         readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -54,8 +53,6 @@ namespace WuWaVR.Manager
         TextBlock launcherVersion;
         Button launcherUpdateButton;
         Button packageUpdateButton, packageRollbackButton;
-        // Releases the startup update already tried this session; a failure is not retried in a loop.
-        readonly HashSet<string> autoPackageTried = new HashSet<string>();
         // Updates offered at Launch in VR, by version: asked once per session.
         readonly HashSet<string> launchOffers = new HashSet<string>();
         TextBox controllerDetails;
@@ -158,8 +155,8 @@ namespace WuWaVR.Manager
                 // Opening is not an operation the player asked for: no "Operation complete." line.
                 if (operationText.Text == text["actionComplete"]) operationText.Text = "";
                 poll.Start();
-                await Task.WhenAll(CheckLauncherUpdates(updateLifetime.Token, true), UpdateCatalog(updateLifetime.Token, true));
-                await AutoUpdatePackage();
+                // No update runs by itself: opening the app neither checks the release list or the app
+                // feed nor installs a VR package. Check for updates and the Update buttons ask first.
             };
             Closing += async (s, e) =>
             {
@@ -172,7 +169,7 @@ namespace WuWaVR.Manager
                     finally { closeChecking = false; }
                     return;
                 }
-                closing = true; controllerOperation?.Cancel(); updateLifetime.Cancel(); this.launcherUpdates.Dispose();
+                closing = true; controllerOperation?.Cancel(); this.launcherUpdates.Dispose();
                 poll.Stop(); repo.Dispose(); bridge.Dispose();
             };
         }
@@ -960,9 +957,12 @@ namespace WuWaVR.Manager
             Open(choice.Mode == "steam" || mode == "steam" ? "steam://rungameid/3513350" : choice.Path);
             operationText.Text = text["playFlatStarted"];
         }
+        // The capture sources in the order of the source choice.
+        static readonly string[] RecordSources = { "auto", "steamvr" };
         UIElement Recording()
         {
-            source = Choice(text["auto"], text["steamvr"], text["simulator"]);
+            // SteamVR only: OpenXR Simulator recording (wuwa-simulator-recorder.exe) is not included.
+            source = Choice(text["auto"], text["steamvr"]);
             source.SelectionChanged += (s, e) => { if (!rendering) ShowStatus(); };
             fps = Choice("30", "45", "60"); size = Choice("720", "1024", "1280", "1536", "2048"); size.SelectedIndex = 1; purpose = Choice(text["videoOnly"], text["playtest"]);
             var panel = new StackPanel(); panel.Children.Add(Label(text["recordInfo"], 14, muted));
@@ -985,7 +985,7 @@ namespace WuWaVR.Manager
                 Wrap(Action("recordStart", async c =>
                 {
                     await EnsureConnected(c);
-                    await SubmitJob("/api/record-start", new { videoOnly = purpose.SelectedIndex == 0, fps = int.Parse((string)fps.SelectedItem), eyeWidth = int.Parse((string)size.SelectedItem), sound = recordSound.IsChecked == true, source = new[] { "auto", "steamvr", "simulator" }[source.SelectedIndex],
+                    await SubmitJob("/api/record-start", new { videoOnly = purpose.SelectedIndex == 0, fps = int.Parse((string)fps.SelectedItem), eyeWidth = int.Parse((string)size.SelectedItem), sound = recordSound.IsChecked == true, source = RecordSources[Math.Max(0, source.SelectedIndex)],
                         microphone = micIds[Math.Max(0, recordMic.SelectedIndex)], micVolume = MicVolumes[Math.Max(0, recordMicVolume.SelectedIndex)],
                         soundFiles = recordSoundFiles.IsChecked == true }, c);
                 }, true), Action("recordStop", async c => { await EnsureConnected(c); await bridge.Post("/api/record-stop", new { }, c); }),
@@ -1572,8 +1572,8 @@ namespace WuWaVR.Manager
             return result;
         }
         // Launch in VR offers an update that is waiting, once per version per session,
-        // and never blocks: the automatic install at start is skipped while the game
-        // runs, when the check failed, or when a version came out after start.
+        // and never blocks. Nothing is checked or installed at start, so an offer only
+        // follows a Check for updates the player ran (or a newer version in the bundled list).
         // Returns false when this click should not launch.
         async Task<bool> OfferUpdateBeforeLaunch(CancellationToken c)
         {
@@ -1585,9 +1585,9 @@ namespace WuWaVR.Manager
                 if (answer < 0) { launchOffers.Remove("app " + app); operationText.Text = text["notChanged"]; return false; }
                 if (answer > 0) { await UpdateLauncherNow(c); return false; }
             }
-            // The same rule as the automatic install: public packages only, the same
-            // game version, and never a version already installed (going back is a choice).
-            var newer = AutoPackageUpdate();
+            // Public packages only, the same game version, and never a version already
+            // installed (going back is a choice).
+            var newer = OfferedPackageUpdate();
             if (newer != null && launchOffers.Add(newer.id))
             {
                 string current = store.Selected.release.DisplayLabel;
@@ -1715,33 +1715,15 @@ namespace WuWaVR.Manager
             await PreparePackageChange(c); store.Select(prior); PopulateInstalled(); await Connect(c);
             operationText.Text = String.Format(text["versionInstalled"], prior.release.DisplayLabel);
         }
-        // Players should not have to notice that the VR package updates apart
-        // from the app (Lelouche kept 1.1.x after updating the app, 13 Oct 2026).
-        // On start, which includes the restart after an app update, a newer
-        // public package for the same game version is installed while nothing
-        // runs. The old one stays installed, one click away (step 02, Back to).
-        // A version already installed is never reinstalled here: having it and
-        // going back is a choice the player made.
-        Release AutoPackageUpdate()
+        // The package update Launch in VR may offer (never installed without the player's answer):
+        // a newer public package for the same game version, not already installed. Going back to an
+        // installed version is a choice the player made.
+        Release OfferedPackageUpdate()
         {
             if (store.Selected == null || store.Selected.release.channel != "beta") return null;
             var newer = NewerPackage();
             if (newer == null || newer.gameVersion != store.Selected.release.gameVersion) return null;
             return store.State.installed.Any(i => i.release.id == newer.id) ? null : newer;
-        }
-        async Task AutoUpdatePackage()
-        {
-            var newer = AutoPackageUpdate();
-            if (newer == null || preview || closing || operation != null || !connectionReady || bridge.Conflict != null || !autoPackageTried.Add(newer.id)) return;
-            string from = store.Selected.release.DisplayLabel;
-            await Run(async c =>
-            {
-                status = await bridge.Status(c);
-                if (Json.Flag(status, "gameRunning") || Json.Flag(status, "injectorRunning") || Json.Flag(Json.Child(status, "job"), "running") ||
-                    LauncherBridge.LaunchWorkerRunning(status)) { operationText.Text = text["packageUpdateLater"]; return; }
-                await InstallRelease(newer, c);
-                operationText.Text = String.Format(text["packageAutoUpdated"], newer.DisplayLabel, from);
-            });
         }
         void Disconnected()
         {
@@ -2063,7 +2045,9 @@ namespace WuWaVR.Manager
             playFlatButton.Visibility = !hasPackage || wantsInstall || Json.Text(game, "mode") == "manual" ? Visibility.Collapsed : Visibility.Visible;
             var capture = Json.Child(status, "recording");
             ShowMicrophones(capture);
-            bool canRecord = CaptureAvailability.HasSource(status, new[] { "auto", "steamvr", "simulator" }[Math.Max(0, source.SelectedIndex)]);
+            // The simulator has no recorder in this build: with it selected, Record stays off (as in the web tool).
+            bool canRecord = !Json.Flag(Json.Child(status, "openxr"), "isSimulator") &&
+                CaptureAvailability.HasSource(status, RecordSources[Math.Max(0, source.SelectedIndex)]);
             recordingState.Text = text[!hasPackage ? "chooseVersion" : !connectionReady ? "connectionRequired" : recording ? "recordingActive" : !gameRunning ? "recordNeedsGame" : !canRecord ? "recordUnavailable" : "recordReady"];
             foreach (var button in actions)
             {
