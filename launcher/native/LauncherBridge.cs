@@ -163,53 +163,6 @@ namespace WuWaVR.Manager
             if (!allowRunningGame) RequireNativeIdle(cancel);
             Address = null; AppRoot = null; token = null; Conflict = null;
         }
-        // An app update must be safe even before a mod is selected, or when
-        // the selected helper is broken. This is read-only: it neither launches
-        // nor stops a helper and does not alter the current attachment.
-        public async Task RequireLauncherUpdateIdle(CancellationToken cancel)
-        {
-            RequireNativeIdle(cancel);
-            string path = Path.Combine(Data, "launcher.json"), before = ReadReceiptText(path);
-            if (before == null && Address != null)
-                throw new InvalidOperationException("The connected helper receipt is missing. Retry connection before updating the app.");
-            if (before != null)
-            {
-                if (before.Length > 1024 * 1024) throw new InvalidDataException("The launcher receipt is too large.");
-                var receipt = Json.Read<Dictionary<string, object>>(before);
-                int pid; Uri uri;
-                if (receipt == null || !int.TryParse(Json.Text(receipt, "pid"), out pid) || pid <= 0 ||
-                    !Uri.TryCreate(Json.Text(receipt, "url"), UriKind.Absolute, out uri) || uri.Scheme != "http" ||
-                    uri.Host != "127.0.0.1" || uri.AbsolutePath != "/" || uri.Query != "" || uri.Fragment != "" || uri.UserInfo != "")
-                    throw new InvalidOperationException("Cannot verify the existing launcher. Retry before updating the app.");
-                string address = uri.GetLeftPart(UriPartial.Authority);
-                Dictionary<string, object> identity = null;
-                try { identity = Json.Read<Dictionary<string, object>>(await GetText(address + "/api/identity", cancel)); }
-                catch (HttpRequestException) { }
-                catch (TaskCanceledException) { cancel.ThrowIfCancellationRequested(); }
-                RequireUnchangedReceipt(path, before);
-                if (identity == null)
-                {
-                    if (pidAlive(pid) != false)
-                        throw new InvalidOperationException("The launcher helper is running or its state is unknown. Retry before updating the app.");
-                }
-                else
-                {
-                    int actualPid;
-                    string root = Json.Text(identity, "root");
-                    if (Json.Text(identity, "app") != "wuwa-vr-player-launcher" ||
-                        !int.TryParse(Json.Text(identity, "pid"), out actualPid) || actualPid != pid || String.IsNullOrWhiteSpace(root))
-                        throw new InvalidOperationException("The launcher helper identity changed. Retry before updating the app.");
-                    var existing = new ExistingLauncher(address, Path.GetFullPath(root), pid);
-                    if (!String.IsNullOrWhiteSpace(Json.Text(receipt, "app")) && !SameRoot(Json.Text(receipt, "app"), existing.AppRoot))
-                        throw new InvalidOperationException("The launcher receipt belongs to another helper. Retry before updating the app.");
-                    RequireKnownIdle(Json.Read<Dictionary<string, object>>(await GetText(address + "/api/status", cancel)));
-                    await ValidateIdentity(existing, cancel);
-                }
-            }
-            RequireNativeIdle(cancel);
-            RequireUnchangedReceipt(path, before);
-            cancel.ThrowIfCancellationRequested();
-        }
         public async Task Connect(string package, CancellationToken cancel)
         {
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))

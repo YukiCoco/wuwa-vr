@@ -13,9 +13,10 @@ using System.Threading.Tasks;
 
 namespace WuWaVR.Manager
 {
+    // Installs only the versions in the catalog built into the app (catalog.json): there is no online
+    // release list and no update check. A download must match that catalog's size and SHA-256.
     public sealed class RepoClient : IDisposable
     {
-        public const string CatalogUrl = "https://raw.githubusercontent.com/ChronoHaxx/wuwa-vr/main/launcher/native/catalog.public.json";
         readonly HttpClient http;
         public RepoClient(HttpMessageHandler handler = null)
         {
@@ -28,24 +29,6 @@ namespace WuWaVR.Manager
         {
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("catalog.json"))
             using (var reader = new StreamReader(stream)) { var c = Json.Read<Catalog>(reader.ReadToEnd()); c.Validate(); return c; }
-        }
-        public async Task<Catalog> FetchCatalog(CancellationToken cancel)
-        {
-            using (var response = await http.GetAsync(CatalogUrl, HttpCompletionOption.ResponseHeadersRead, cancel))
-            {
-                response.EnsureSuccessStatusCode();
-                var text = await BoundedText(response, 512 * 1024, cancel);
-                var result = Json.Read<Catalog>(text); result.Validate();
-                if (result.releases.Any(r => r.channel != "beta")) throw new InvalidDataException("Online catalog contains an unpublished candidate.");
-                result.releases = result.releases.OrderByDescending(r => DateTimeOffset.Parse(r.published)).ToList(); return result;
-            }
-        }
-        public static Catalog KeepBundledCandidates(Catalog online, Catalog bundled)
-        {
-            online.Validate(); bundled.Validate();
-            var local = bundled.releases.Where(r => r.channel == "candidate").ToList();
-            var result = new Catalog { schema = 1, releases = local.Concat(online.releases.Where(r => !local.Any(l => l.id == r.id))).ToList() };
-            result.Validate(); return result;
         }
         public static async Task<string> BoundedText(HttpResponseMessage response, int limit, CancellationToken cancel)
         {

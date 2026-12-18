@@ -21,7 +21,6 @@ namespace WuWaVR.Manager
         PackageStore store;
         readonly LauncherBridge bridge;
         readonly RepoClient repo = new RepoClient();
-        readonly LauncherUpdateService launcherUpdates;
         readonly Strings text = new Strings();
         readonly bool preview;
         readonly DispatcherTimer poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -51,10 +50,7 @@ namespace WuWaVR.Manager
         DateTime controllerCheckedAt;
         TextBlock controllerState;
         TextBlock launcherVersion;
-        Button launcherUpdateButton;
-        Button packageUpdateButton, packageRollbackButton;
-        // Updates offered at Launch in VR, by version: asked once per session.
-        readonly HashSet<string> launchOffers = new HashSet<string>();
+        Button packageRollbackButton;
         TextBox controllerDetails;
         ProgressBar controllerProgress;
         Func<CancellationToken, Task<ControllerDiagnostics.Report>> controllerProbeOverride;
@@ -90,7 +86,6 @@ namespace WuWaVR.Manager
         TextBox details;
         ProgressBar progress;
         Button launchButton, cancelButton, recoveryShortcut;
-        string catalogKey = "catalogBundled";
         Dictionary<string, object> status = new Dictionary<string, object>();
         readonly List<Button> actions = new List<Button>();
         readonly Brush background = Color("#090D1C"), card = Color("#111830"), foreground = Color("#F5F3EE"), muted = Color("#B5BDCC"), accent = Color("#D8B565");
@@ -107,8 +102,6 @@ namespace WuWaVR.Manager
         // until the next action starts.
         string pendingActionKey, previewHint; int failedRow = -2; string failedMessage = "";
         Border heroCard; Button heroHelp;
-        Border launcherUpdateBar;
-        TextBlock launcherUpdateBarText;
         // The one-screen layout (3 Nov 2026): a hero with the launch, three status rows, and the
         // fixes on the troubleshooting page with everything else under More options.
         TextBlock heroTitle;
@@ -121,12 +114,9 @@ namespace WuWaVR.Manager
         string shownPhase = "";
         DateTime phaseSince = DateTime.UtcNow;
         static readonly TimeSpan SlowVrStart = TimeSpan.FromSeconds(90);
-        public MainWindow(PackageStore store, string backendData, bool preview = false, string language = null,
-            LauncherUpdateService launcherUpdates = null)
+        public MainWindow(PackageStore store, string backendData, bool preview = false, string language = null)
         {
             this.store = store; this.preview = preview; bridge = new LauncherBridge(backendData);
-            this.launcherUpdates = preview ? new LauncherUpdateService() : launcherUpdates ?? new LauncherUpdateService();
-            if (!preview) this.launcherUpdates.TrackApplyAttempts(Path.Combine(backendData, "launcher-update-attempt.json"));
             text.Language = Strings.Supported(language ?? store.State.language);
             Title = "WuWa VR"; Width = 780; Height = 720; MinWidth = 640; MinHeight = 580;
             Background = background; Foreground = foreground; FontFamily = new FontFamily("Segoe UI"); FontSize = 14;
@@ -155,8 +145,8 @@ namespace WuWaVR.Manager
                 // Opening is not an operation the player asked for: no "Operation complete." line.
                 if (operationText.Text == text["actionComplete"]) operationText.Text = "";
                 poll.Start();
-                // No update runs by itself: opening the app neither checks the release list or the app
-                // feed nor installs a VR package. Check for updates and the Update buttons ask first.
+                // There are no updates: the app never checks a release list or an app feed. It installs
+                // only the versions in its own catalog (fixed at build time), when the player asks.
             };
             Closing += async (s, e) =>
             {
@@ -169,7 +159,7 @@ namespace WuWaVR.Manager
                     finally { closeChecking = false; }
                     return;
                 }
-                closing = true; controllerOperation?.Cancel(); this.launcherUpdates.Dispose();
+                closing = true; controllerOperation?.Cancel();
                 poll.Stop(); repo.Dispose(); bridge.Dispose();
             };
         }
@@ -353,7 +343,7 @@ namespace WuWaVR.Manager
             switch (key)
             {
                 case "browse": case "useGameLocation": case "browseGameFile": case "scanGame": return 0;
-                case "install": case "installVersion": case "updatePackage": case "rollbackPackage": case "rollback":
+                case "install": case "installVersion": case "rollbackPackage": case "rollback":
                 case "repair": case "useVersion": case "reset": case "restore": case "retryConnection": case "switchLauncher": return 1;
                 case "useHeadset": case "useSimulator": case "check": return 2;
                 case "playFlat": return 0;
@@ -619,16 +609,8 @@ namespace WuWaVR.Manager
             var languagePanel = Row(globe, languages); languagePanel.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(languagePanel, 2); header.Children.Add(languagePanel);
             DockPanel.SetDock(header, Dock.Top); outer.Children.Add(header);
-            // The app's own update is separate from the VR package: a slim bar
-            // appears only when there is something to do.
+            // The footer names the app version. The app has no update of its own: a newer one is a new Setup.
             launcherVersion = Label("", 11, muted); launcherVersion.Margin = new Thickness(0, 3, 0, 0); launcherVersion.TextWrapping = TextWrapping.NoWrap;
-            launcherUpdateButton = Action("updateLauncher", async c => await UpdateLauncher(c), true);
-            launcherUpdateButton.Margin = new Thickness(0); launcherUpdateButton.Padding = new Thickness(14, 6, 14, 6);
-            launcherUpdateBarText = Label("", 13, foreground); launcherUpdateBarText.VerticalAlignment = VerticalAlignment.Center;
-            var updateRow = new DockPanel(); DockPanel.SetDock(launcherUpdateButton, Dock.Right); updateRow.Children.Add(launcherUpdateButton); updateRow.Children.Add(launcherUpdateBarText);
-            launcherUpdateBar = new Border { Background = Color("#241E10"), BorderBrush = activeLine, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(14, 7, 8, 7), Margin = new Thickness(0, 0, 0, 12), Child = updateRow, Visibility = Visibility.Collapsed };
-            DockPanel.SetDock(launcherUpdateBar, Dock.Top); outer.Children.Add(launcherUpdateBar);
             var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
             System.Windows.Input.KeyboardNavigation.SetTabIndex(footer, 2);
             launchButton = Action("launch", async c =>
@@ -645,7 +627,6 @@ namespace WuWaVR.Manager
                     String.IsNullOrEmpty(store.State.launcherPath) && !Json.Flag(Json.Child(status, "game"), "saved"))
                     throw new InvalidOperationException(text["gameMultiple"]);
                 if (risk.IsChecked != true) throw new InvalidOperationException(text["riskAccept"]);
-                if (!await OfferUpdateBeforeLaunch(c)) return;
                 await bridge.Post("/api/settings", new { riskAcknowledged = true }, c);
                 await SubmitJob("/api/launch", new { id = CurrentBuild() }, c);
             }, true);
@@ -808,8 +789,8 @@ namespace WuWaVR.Manager
         void OfferSteamPackageUpdate()
         {
             if (!SteamChoiceNeedsPackage()) return;
-            // The VR mod row's Update button installs the newer package; the old helper
-            // and the game choice are left alone until the player uses it.
+            // Troubleshooting > Versions installs a version that supports Steam; the old helper
+            // and the game choice are left alone until the player does.
             operationText.Text = text["gameSteamUpdateRequired"];
         }
         UIElement Setup()
@@ -882,7 +863,7 @@ namespace WuWaVR.Manager
             releases = Choice(); foreach (var release in catalog.releases) releases.Items.Add(release);
             if (store.Selected != null && !releases.Items.Cast<Release>().Any(r => r.id == store.Selected.release.id)) releases.Items.Add(store.Selected.release);
             releases.SelectedItem = store.Selected == null ? releases.Items.Cast<Release>().FirstOrDefault() : releases.Items.Cast<Release>().First(r => r.id == store.Selected.release.id);
-            catalogState = Label(text[catalogKey], 12, muted);
+            catalogState = Label(text["catalogBundled"], 12, muted);
             packageState = Label(text["none"], 13, foreground);
             gameVersion = Label(text["targetGame"] + " " + SelectedRelease().gameVersion, 12, muted);
             compatible = new CheckBox { Content = Label(text["installConsent"], 12), Foreground = foreground, Margin = new Thickness(0, 3, 0, 0) };
@@ -892,7 +873,7 @@ namespace WuWaVR.Manager
             var updates = new StackPanel { Margin = new Thickness(0, 7, 0, 0) };
             updates.Children.Add(Label(text["version"], 12, muted)); updates.Children.Add(releases);
             updates.Children.Add(catalogState);
-            updates.Children.Add(Wrap(Action("checkUpdates", async c => await CheckUpdates(c)), Action("releaseNotes", c => {
+            updates.Children.Add(Wrap(Action("releaseNotes", c => {
                 if (SelectedRelease().channel == "candidate") { details.Text = text["candidateNotes"]; feedbackPanel.IsExpanded = true; operationText.Text = text["candidatePackage"]; }
                 else { Open(SelectedRelease().notesUrl); operationText.Text = text["browserOpened"]; }
                 return Task.CompletedTask;
@@ -907,7 +888,7 @@ namespace WuWaVR.Manager
             })));
             updates.Children.Add(Label(text["selectedVersionAction"], 11, muted));
             // Every listed version, including diagnostic builds, lives on the
-            // troubleshooting page; the VR mod row offers only Update and Back.
+            // troubleshooting page; the VR mod row offers only Back.
             advancedPanel = new Expander { Header = text["advanced"], Foreground = foreground, Content = updates, Margin = new Thickness(0, 0, 0, 14) };
             risk = new CheckBox { Content = Label(text["riskAccept"], 12), Foreground = foreground, Margin = new Thickness(0, 3, 0, 0) };
             risk.Checked += (s, e) => ShowStatus(); risk.Unchecked += (s, e) => ShowStatus();
@@ -916,17 +897,10 @@ namespace WuWaVR.Manager
             // Shown until the risk is accepted (the helper remembers it) or while installing.
             consentNotice = new Border { Child = consent, Padding = new Thickness(12, 6, 12, 7), CornerRadius = new CornerRadius(9), Background = Color("#22130F"),
                 BorderBrush = Color("#5E3026"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
-            packageUpdateButton = Action("updatePackage", async c =>
-            {
-                var newer = NewerPackage();
-                if (newer == null) throw new InvalidOperationException(text["noPackageUpdate"]);
-                await InstallOrSelect(newer, c);
-            }, true);
             packageRollbackButton = Action("rollbackPackage", async c => await UsePrevious(c));
-            foreach (var small in new[] { packageUpdateButton, packageRollbackButton }) { small.Padding = new Thickness(12, 5, 12, 5); small.Margin = new Thickness(0, 4, 8, 2); }
+            packageRollbackButton.Padding = new Thickness(12, 5, 12, 5); packageRollbackButton.Margin = new Thickness(0, 4, 8, 2);
             packageState.Margin = new Thickness(0, 4, 0, 0); gameVersion.FontSize = 11; gameVersion.Margin = new Thickness(0, 0, 0, 2);
-            // "Update to X" names the newer package itself; no separate "update available" line.
-            var packageRow = StatusRow(1, text["rowMod"], null, packageState, gameVersion, Wrap(packageUpdateButton, packageRollbackButton));
+            var packageRow = StatusRow(1, text["rowMod"], null, packageState, gameVersion, Wrap(packageRollbackButton));
             heroTitle = Label("", 20); heroTitle.FontWeight = FontWeights.SemiBold; heroTitle.Margin = new Thickness(0);
             var launchRow = new DockPanel { Margin = new Thickness(0, 14, 0, 0), LastChildFill = false };
             DockPanel.SetDock(launchButton, Dock.Right); DockPanel.SetDock(playFlatButton, Dock.Right);
@@ -1545,65 +1519,6 @@ namespace WuWaVR.Manager
             if (!accepted) operationText.Text = text["notChanged"];
             return accepted;
         }
-        // A three-way question with named buttons: 1 = first (default), 0 = second, -1 = cancel.
-        // A message box would label its buttons in the Windows language, not the app's.
-        Func<string, int> choiceOverride = null;
-        int Choose(string key, string first, string second, params object[] args)
-        {
-            if (choiceOverride != null) return choiceOverride(key);
-            int result = -1;
-            var dialog = new Window { Title = text["title"], Owner = this, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, Background = background, Foreground = foreground,
-                FontFamily = FontFamily, FontSize = FontSize };
-            dialog.Resources.Add(typeof(Button), ButtonStyle());
-            var body = new StackPanel { Margin = new Thickness(22, 18, 22, 14), MaxWidth = 480 };
-            body.Children.Add(Label(String.Format(text[key], args), 14));
-            body.Children.Add(Label(text["launchOfferNote"], 12, muted));
-            Func<string, int, bool, Button> option = (label, value, primary) =>
-            {
-                var button = new Button { Content = label, Padding = new Thickness(14, 9, 14, 9), Margin = new Thickness(0, 10, 8, 0), IsDefault = primary,
-                    Background = primary ? accent : Color("#1B2444"), Foreground = primary ? background : foreground, Cursor = System.Windows.Input.Cursors.Hand };
-                button.Click += (s, e) => { result = value; dialog.Close(); };
-                return button;
-            };
-            var cancel = option(text["cancel"], -1, false); cancel.IsCancel = true;
-            body.Children.Add(Wrap(option(first, 1, true), option(second, 0, false), cancel));
-            dialog.Content = body; dialog.ShowDialog();
-            return result;
-        }
-        // Launch in VR offers an update that is waiting, once per version per session,
-        // and never blocks. Nothing is checked or installed at start, so an offer only
-        // follows a Check for updates the player ran (or a newer version in the bundled list).
-        // Returns false when this click should not launch.
-        async Task<bool> OfferUpdateBeforeLaunch(CancellationToken c)
-        {
-            string app = launcherUpdates.AvailableVersion;
-            if (app != null && launchOffers.Add("app " + app))
-            {
-                int answer = Choose(launcherUpdates.ReadyToRestart ? "launchAppUpdateReady" : "launchAppUpdate", text["launchAppRestart"], text["launchNow"],
-                    app, launcherUpdates.CurrentVersion);
-                if (answer < 0) { launchOffers.Remove("app " + app); operationText.Text = text["notChanged"]; return false; }
-                if (answer > 0) { await UpdateLauncherNow(c); return false; }
-            }
-            // Public packages only, the same game version, and never a version already
-            // installed (going back is a choice).
-            var newer = OfferedPackageUpdate();
-            if (newer != null && launchOffers.Add(newer.id))
-            {
-                string current = store.Selected.release.DisplayLabel;
-                int answer = Choose("launchPackageUpdate", text["launchUpdateFirst"], String.Format(text["launchCurrent"], current), newer.DisplayLabel, current);
-                if (answer < 0) { launchOffers.Remove(newer.id); operationText.Text = text["notChanged"]; return false; }
-                if (answer > 0)
-                {
-                    await InstallOrSelect(newer, c);
-                    // The new package's runtime may differ (its own simulator): check again.
-                    status = await bridge.Status(c);
-                    var block = LauncherPresentation.RuntimeLaunchBlock(connectionReady, status);
-                    if (block != null) throw new InvalidOperationException(text[block]);
-                }
-            }
-            return true;
-        }
         Release SelectedRelease() { return releases.SelectedItem as Release ?? catalog.releases[0]; }
         string CurrentBuild() { return store.Selected.release.buildId; }
         async Task ChooseLauncher(string path, CancellationToken c)
@@ -1715,16 +1630,6 @@ namespace WuWaVR.Manager
             await PreparePackageChange(c); store.Select(prior); PopulateInstalled(); await Connect(c);
             operationText.Text = String.Format(text["versionInstalled"], prior.release.DisplayLabel);
         }
-        // The package update Launch in VR may offer (never installed without the player's answer):
-        // a newer public package for the same game version, not already installed. Going back to an
-        // installed version is a choice the player made.
-        Release OfferedPackageUpdate()
-        {
-            if (store.Selected == null || store.Selected.release.channel != "beta") return null;
-            var newer = NewerPackage();
-            if (newer == null || newer.gameVersion != store.Selected.release.gameVersion) return null;
-            return store.State.installed.Any(i => i.release.id == newer.id) ? null : newer;
-        }
         void Disconnected()
         {
             connectionReady = false;
@@ -1747,94 +1652,6 @@ namespace WuWaVR.Manager
                 if (active == null) { active = store.Selected.release; releases.Items.Add(active); }
                 releases.SelectedItem = active;
             }
-        }
-        Release NewerPackage()
-        {
-            if (store.Selected == null) return null;
-            DateTimeOffset installedDate;
-            if (!DateTimeOffset.TryParse(store.Selected.release.published ?? store.Selected.release.created, out installedDate)) return null;
-            return catalog.releases.Where(r => r.channel == "beta" && r.id != store.Selected.release.id)
-                .Where(r => { DateTimeOffset date; return DateTimeOffset.TryParse(r.published, out date) && date > installedDate; })
-                .OrderByDescending(r => DateTimeOffset.Parse(r.published)).FirstOrDefault();
-        }
-        async Task UpdateCatalog(CancellationToken c, bool quiet = false)
-        {
-            string chosen = SelectedRelease().id;
-            try { catalog = RepoClient.KeepBundledCandidates(await repo.FetchCatalog(c), RepoClient.BundledCatalog()); catalogKey = "catalogOnline"; }
-            catch (OperationCanceledException) when (quiet) { return; }
-            catch (Exception e) when (!(e is OperationCanceledException)) { catalogKey = "catalogOffline"; if (!quiet) { details.Text = e.Message; lastNativeError = e.ToString(); } }
-            if (closing) return;
-            if (quiet) chosen = SelectedRelease().id;
-            releases.Items.Clear(); foreach (var release in catalog.releases) releases.Items.Add(release);
-            if (store.Selected != null && !releases.Items.Cast<Release>().Any(r => r.id == store.Selected.release.id)) releases.Items.Add(store.Selected.release);
-            releases.SelectedItem = releases.Items.Cast<Release>().FirstOrDefault(r => r.id == chosen) ??
-                releases.Items.Cast<Release>().FirstOrDefault(r => store.Selected != null && r.id == store.Selected.release.id) ?? (Release)releases.Items[0];
-            catalogState.Text = text[catalogKey];
-            if (!quiet) {
-                operationText.Text = text[catalogKey];
-                if (catalogKey == "catalogOffline") feedbackPanel.IsExpanded = true;
-                OfferSteamPackageUpdate();
-            }
-            ShowStatus();
-        }
-        async Task CheckUpdates(CancellationToken c)
-        {
-            // Both feeds are independent; a catalog outage must not conceal a
-            // launcher update, and a launcher outage must not block mod updates.
-            await Task.WhenAll(UpdateCatalog(c), CheckLauncherUpdates(c, false));
-        }
-        async Task CheckLauncherUpdates(CancellationToken c, bool quiet)
-        {
-            if (preview || closing || !launcherUpdates.Installed) return;
-            try { await launcherUpdates.CheckAsync(c); }
-            catch (OperationCanceledException) { if (!quiet) throw; }
-            catch (Exception error)
-            {
-                if (!quiet && !closing)
-                {
-                    details.Text = text["launcherUpdateOffline"]; lastNativeError = error.ToString();
-                    feedbackPanel.IsExpanded = true;
-                }
-            }
-            if (!closing) ShowStatus();
-        }
-        // The update bar downloads on the first click and asks before the restart.
-        Task UpdateLauncher(CancellationToken c) { return RunLauncherUpdate(c, true); }
-        // From the launch offer the player has already chosen to update: download and restart.
-        Task UpdateLauncherNow(CancellationToken c) { return RunLauncherUpdate(c, false); }
-        async Task RunLauncherUpdate(CancellationToken c, bool ask)
-        {
-            if (!launcherUpdates.ReadyToRestart)
-            {
-                operationText.Text = text["launcherDownloading"];
-                IProgress<int> reporter = new Progress<int>(percent => {
-                    if (!closing && operation != null && !c.IsCancellationRequested && !launcherUpdates.ReadyToRestart)
-                        operationText.Text = String.Format(text["launcherDownloadProgress"], Math.Max(0, Math.Min(100, percent)));
-                });
-                await launcherUpdates.DownloadAsync(percent => reporter.Report(percent), c);
-                operationText.Text = text["launcherReady"];
-                ShowStatus();
-                if (ask) return;
-            }
-            if (ask && !Confirm("launcherRestartConfirm")) return;
-            // ApplyUpdatesAndRestart exits immediately. Persist settings first;
-            // the service rechecks helper/native activity after the save.
-            await launcherUpdates.RestartAsync(bridge.RequireLauncherUpdateIdle, store.Save, c);
-        }
-        void ShowLauncherUpdate()
-        {
-            string state = launcherUpdates.ReadyToRestart ? "launcherReady" : !launcherUpdates.Installed ? "launcherPortable" :
-                launcherUpdates.CheckFailed ? "launcherUpdateOffline" : launcherUpdates.CheckedOnce ? "launcherCurrent" : "launcherUpdateHint";
-            // While the update bar shows, the footer names only the version: the bar says the rest.
-            launcherVersion.Text = String.Format(text["launcherVersion"], launcherUpdates.CurrentVersion) +
-                (launcherUpdates.AvailableVersion != null ? "" : " · " + text[state]);
-            launcherUpdateButton.Content = text[launcherUpdates.ReadyToRestart ? "restartLauncher" : "updateLauncher"];
-            launcherUpdateButton.Visibility = launcherUpdates.AvailableVersion == null ? Visibility.Collapsed : Visibility.Visible;
-            launcherUpdateBar.Visibility = launcherUpdateButton.Visibility;
-            // The last restart didn't install it: say why instead of offering it as new.
-            string failed = launcherUpdates.FailedApplyVersion;
-            launcherUpdateBarText.Text = failed != null && !launcherUpdates.ReadyToRestart ? String.Format(text["launcherUpdateFailed"], failed) :
-                String.Format(text[launcherUpdates.ReadyToRestart ? "launcherUpdateBarReady" : "launcherUpdateBar"], launcherUpdates.AvailableVersion);
         }
         async Task Runtime(string mode, CancellationToken c)
         {
@@ -1937,16 +1754,13 @@ namespace WuWaVR.Manager
         void ShowStatus()
         {
             if (rendering || gamePath == null) return;
-            ShowLauncherUpdate();
+            launcherVersion.Text = String.Format(text["launcherVersion"], AppVersion.Current);
             packageState.Text = store.Selected == null ? String.Format(text["versionSelected"], SelectedRelease().DisplayLabel) :
                 String.Format(text["versionInstalled"], store.Selected.release.DisplayLabel) + (WantsInstall() ? Environment.NewLine +
                 String.Format(text["versionSelected"], SelectedRelease().DisplayLabel) : "");
             packageState.ToolTip = (store.Selected == null ? "" : store.Selected.release.id + Environment.NewLine) + SelectedRelease().id;
             releases.ToolTip = SelectedRelease().id;
-            var newerPackage = store.Selected == null ? null : NewerPackage();
             var previousPackage = store.Selected == null ? null : PreviousPackage();
-            packageUpdateButton.Visibility = newerPackage == null ? Visibility.Collapsed : Visibility.Visible;
-            if (newerPackage != null) packageUpdateButton.Content = String.Format(text["updatePackageTo"], newerPackage.DisplayLabel);
             packageRollbackButton.Visibility = previousPackage == null ? Visibility.Collapsed : Visibility.Visible;
             if (previousPackage != null) packageRollbackButton.Content = String.Format(text["rollbackTo"], previousPackage.release.DisplayLabel);
             var game = Json.Child(status, "game"); string launcher = Json.Text(game, "launcher");
@@ -2071,11 +1885,8 @@ namespace WuWaVR.Manager
                         case "useGameLocation": reason = running ? "busy" : gameLocations.SelectedItem == null ? "gameChooseHint" : null; break;
                         case "browse": case "browseGameFile": reason = running ? "busy" : null; break;
                         case "install": reason = running ? "busy" : gameRunning || injectorRunning ? "runtimeCloseFirst" : compatible.IsChecked != true ? "compatRequired" : null; break;
-                        case "updatePackage": reason = running ? "busy" : gameRunning || injectorRunning ? "runtimeCloseFirst" : NewerPackage() == null ? "noPackageUpdate" : null; break;
                         case "installVersion": reason = running ? "busy" : gameRunning || injectorRunning ? "runtimeCloseFirst" :
                             store.Selected != null && SelectedRelease().id == store.Selected.release.id ? "alreadySelected" : null; break;
-                        case "updateLauncher": reason = launcherUpdates.Busy ? "busy" : launcherUpdates.AvailableVersion == null ? "launcherUpdateHint" :
-                            launcherUpdates.ReadyToRestart && (running || recording || gameRunning || injectorRunning) ? "launcherRestartIdle" : null; break;
                         case "playFlat": reason = running ? "busy" : gameRunning ? "alreadyRunning" : injectorRunning ? "runtimeCloseFirst" : !gameReady ? "locateHint" : null; break;
                         case "launch": reason = running ? "busy" : gameRunning ? "alreadyRunning" : injectorRunning ? "runtimeCloseFirst" :
                             gameProblem && hint != "gameSteamUpdateRequired" && !wantsInstall ? hint : wantsInstall ? (conflict ? "connectionRequired" : compatible.IsChecked != true ? "compatRequired" : null) : SteamChoiceNeedsPackage() ? "gameSteamUpdateRequired" : !connectionReady ? "connectionRequired" : runtimeBlock ?? (risk.IsChecked != true ? "riskAccept" : null); break;
@@ -2095,7 +1906,7 @@ namespace WuWaVR.Manager
                         case "retryConnection": reason = hasPackage ? null : "chooseVersion"; break;
                     }
                     if (hasPackage && !connectionReady && new[] { "recordStart", "recordStop", "remove", "useHeadset", "useSimulator", "restore", "reset", "check", "web", "openRecordings" }.Contains(key)) reason = "connectionRequired";
-                    if (conflict && new[] { "install", "repair", "useVersion", "rollback", "rollbackPackage", "updatePackage", "installVersion" }.Contains(key)) reason = "connectionRequired";
+                    if (conflict && new[] { "install", "repair", "useVersion", "rollback", "rollbackPackage", "installVersion" }.Contains(key)) reason = "connectionRequired";
                 }
                 button.IsEnabled = reason == null;
                 button.ToolTip = reason == null ? null : text[reason];

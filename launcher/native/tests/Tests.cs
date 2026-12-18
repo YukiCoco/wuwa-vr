@@ -1030,16 +1030,14 @@ class Tests
                     Assert(LauncherPresentation.CanCancelBackend(job) == (running && kind == "launch"), "unsupported job cancellation exposed");
                 }
             });
-            Test("publishable catalog passes online policy and retains private bundled candidate", () =>
+            Test("the built-in catalog is the only release list: no online catalog or update check", () =>
             {
-                var body = File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../catalog.public.json")));
-                using (var client = new RepoClient(new FixtureHttp(body)))
-                {
-                    var online = client.FetchCatalog(CancellationToken.None).GetAwaiter().GetResult();
-                    Assert(online.releases.All(r => r.channel == "beta" && !String.IsNullOrEmpty(r.url)), "private release in public feed");
-                    var combined = RepoClient.KeepBundledCandidates(online, new Catalog { schema = 1, releases = new List<Release> { Candidate(zip) } });
-                    Assert(combined.releases.Any(r => r.channel == "candidate") && combined.releases.Any(r => r.channel == "beta"), "refresh loses available release type");
-                }
+                var bundled = RepoClient.BundledCatalog();
+                Assert(bundled.releases.Count > 0, "built-in catalog is empty");
+                var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+                Assert(typeof(RepoClient).GetMethod("FetchCatalog", flags) == null && typeof(RepoClient).GetField("CatalogUrl", flags) == null,
+                    "an online release list came back");
+                Assert(typeof(MainWindow).Assembly.GetType("WuWaVR.Manager.LauncherUpdateService") == null, "an app update service came back");
             });
             Test("reject traversal, absolute paths and Windows device names", () =>
             {
@@ -1144,19 +1142,6 @@ class Tests
             {
                 var r = Candidate(zip); r.url = release.url;
                 Reject(r.Validate, "candidate pretended to be public");
-            });
-            Test("remote catalog cannot introduce unpublished candidates", () =>
-            {
-                var catalog = new Catalog { schema = 1, releases = new List<Release> { Candidate(zip) } };
-                using (var client = new RepoClient(new FixtureHttp(Encoding.UTF8.GetBytes(Json.Write(catalog)))))
-                    Reject(() => client.FetchCatalog(CancellationToken.None).GetAwaiter().GetResult(), "remote candidate accepted");
-            });
-            Test("update refresh preserves the bundled candidate beside public beta", () =>
-            {
-                var local = new Catalog { schema = 1, releases = new List<Release> { Candidate(zip) } };
-                var online = new Catalog { schema = 1, releases = new List<Release> { release } };
-                var combined = RepoClient.KeepBundledCandidates(online, local);
-                Assert(combined.releases.Count == 2 && combined.releases[0].channel == "candidate" && combined.releases[1].id == release.id, "refresh lost local candidate");
             });
             var store = new PackageStore(Path.Combine(root, "installed")); Installed first = null, second = null;
             Test("fresh install with per-file verification", () => { first = store.Install(zip, release, CancellationToken.None); Assert(store.Selected.folder == first.folder, "selection failed"); PackageStore.Verify(store.Folder(first), release, CancellationToken.None); });
@@ -1470,7 +1455,6 @@ class Tests
             ProcessRecoveryTests.Run(root);
             UninstallTests.Run(root);
             OldVersionsTests.Run(root);
-            LauncherUpdateTests.Run(root);
             WindowTests.Run(root); return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }

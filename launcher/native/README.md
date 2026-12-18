@@ -8,10 +8,10 @@ The portable **WuWa-VR-Launcher.zip** remains an advanced fallback using the old
 web interface; it does not install or self-update the desktop app.
 
 Check the **Game**, **VR mod** and **Headset** rows, then **Launch in VR**,
-Windows permission and, for Kuro, **Play** in its launcher. Steam dispatches through Steam. For updates, use
-**Troubleshooting → More options → Versions & updates → Check updates**. **Update launcher** downloads and verifies an update; explicit **Restart to update**
-applies it while idle. VR package updates remain
-separate, in the VR mod row. Settings, backups, logs and recordings are preserved.
+Windows permission and, for Kuro, **Play** in its launcher. Steam dispatches through Steam. This build has
+no updates: it never checks for, downloads or applies a newer app or VR package. It installs only the
+versions in its embedded `catalog.json` (**Troubleshooting → More options → Versions**); a newer version
+comes with a newer Setup. Settings, backups, logs and recordings are preserved.
 
 The new NPC rim option starts off and removes intended nearby toon-rim lighting
 too. Its underlying stereo fault remains unresolved and headset checking is
@@ -77,13 +77,10 @@ MSBuild worker with compiler-server reuse off and below-normal priority.
   contract. Switching packages requires an idle game, injector, recorder and helper.
   A leftover first-frame flag cannot confirm a different injector PID or build.
 
-The VR catalog URL is `main/launcher/native/catalog.public.json`; it contains
-public betas only. Private candidates stay in the embedded `catalog.json`.
-The installed launcher uses Velopack 1.2.161 and a separate stable Pages feed at
-`https://chronohaxx.github.io/wuwa-vr/launcher-updates/` for app updates,
-not GitHub's latest-release selection. Publish and verify the app-feed artifacts
-and VR catalog before announcing downloads. On a failed check, a cached list
-does not establish latest-version status; display the error and allow retry.
+There is no online VR catalog and no app update feed. The VR versions come only
+from the embedded `catalog.json`, whose download URLs and SHA-256 values are fixed
+when the app is built; a package beside the app (`packages\<id>\WuWa-VR-Launcher.zip`)
+is used without any download. Velopack 1.2.161 is used only by Setup and uninstall.
 The bundled simulator is selected only
 through an explicit action on the home screen; it is never selected on startup.
 

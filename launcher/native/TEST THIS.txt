@@ -4,8 +4,9 @@ App 1.2.8 | Package beta-1-2-8 | Build clients-uid-1-2-8 | Game 3.8 | 17 Nov 15:
 Record Pass / Fail / Blocked / Not tested. Automated checks are not user results.
 Close game and injector before updating package or changing runtime.
 
-[ ] Update the app to 1.2.8 and restart it with the game closed: it installs
-    1.2.8 beta by itself; Back to previous version returns to 1.2.7.
+[ ] Open the app with the game closed: nothing is checked, downloaded or
+    installed by itself; install 1.2.8 beta from step 02. Back to returns to an
+    older installed version.
     If using simulator, explicitly choose Use bundled simulator. Confirm ready.
 [ ] Record page, Hide player IDs on While recording: the corner UID is gone in
     every view, with no black box; it comes back when the setting is Off.

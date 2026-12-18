@@ -792,85 +792,26 @@ public static class WindowTests
                 Check(!Button(w, "launch").IsEnabled && Button(w, "repair").IsEnabled, "missing library allows launch or prevents package repair");
                 Console.WriteLine("PASS WINDOW runtime rechecked at click, missing library blocks launch, repair remains available (fake HTTP only)");
             }
-            using (var f = new Fixture(root))
-            {
-                var w = f.Window; Connect(w);
-                // Dated far ahead so it stays newer than every real entry in the shipped catalog.
-                var newer = new Release { id = "beta-1.1.0", displayName = "1.1.0 beta", channel = "beta", gameVersion = "3.7", published = "2099-01-01T00:00:00Z" };
-                Field<Catalog>(w, "catalog").releases.Add(newer); Field<ComboBox>(w, "releases").Items.Add(newer); Refresh(w);
-                Check(Button(w, "updatePackage").Visibility == Visibility.Visible &&
-                    Convert.ToString(Button(w, "updatePackage").Content) == String.Format(new Strings()["updatePackageTo"], "1.1.0 beta") &&
-                    f.Store.Selected.release.id == f.B.release.id, "VR package update is hidden or silently migrated rollback selection");
-                Check(Invoke(w, "OfferedPackageUpdate") == null, "a test build installed from a candidate bundle was offered an update at Launch in VR");
-                Check(f.Store.Selected.release.id == f.B.release.id && f.Downloads.Requests == 0 && f.Http.Launches == 0, "a test build was replaced");
-                Check(Convert.ToString(Button(w, "launch").Content) == new Strings()["launch"], "an available update replaced Play");
-                Console.WriteLine("PASS WINDOW step 02 names the VR package update; test builds are never offered or replaced");
-            }
-            // There is no automatic package update: a newer public package for the same game version (in the
-            // list and the download cache) waits for the player's click on Update in the VR mod row.
+            // There are no updates: a newer public package in the list and the download cache is never offered,
+            // announced or installed, no update control exists, and Launch in VR keeps the installed version.
             using (var f = new Fixture(root, publicBetas: true))
             {
-                var w = f.Window;
+                var w = f.Window; f.Http.AllowLaunch = true; f.Http.Status["riskAcknowledged"] = true;
                 var c = f.Package("c", "2099-01-01T00:00:00Z");
-                Field<Catalog>(w, "catalog").releases.Add(c);
+                Field<Catalog>(w, "catalog").releases.Add(c); Field<ComboBox>(w, "releases").Items.Add(c);
                 Connect(w); Refresh(w);
-                int installedBefore = f.Store.State.installed.Count;
-                Check(f.Store.Selected.release.id == f.B.release.id && f.Store.State.installed.Count == installedBefore && f.Http.Launches == 0,
-                    "a VR package changed without the player asking");
-                Check(Button(w, "updatePackage").Visibility == Visibility.Visible, "manual package update not offered");
-                Click(w, Button(w, "updatePackage"));
-                Check(f.Store.Selected.release.id == c.id && f.Store.State.previous == f.B.folder && f.Downloads.Requests == 0 && f.Http.Launches == 0,
-                    "Update did not install from the cache, lost the previous version, or launched");
-                Check(Button(w, "rollbackPackage").Visibility == Visibility.Visible && Button(w, "updatePackage").Visibility == Visibility.Collapsed,
-                    "after a manual update, Back is missing or Update still shown");
-                Console.WriteLine("PASS WINDOW VR package updates only on request (local cache and fake HTTP only)");
-            }
-            // Launch in VR offers a waiting package update once per version per session, and never blocks.
-            foreach (string state in new[] { "launchCurrent", "cancel", "updateFirst", "rolledBack", "testBuild" })
-            using (var f = new Fixture(root, publicBetas: state != "testBuild"))
-            {
-                var w = f.Window; f.Http.AllowLaunch = true; f.Http.Status["riskAcknowledged"] = true;
-                var c = f.Package("c", "2099-01-01T00:00:00Z");
-                if (state == "rolledBack") { f.Store.Install(Path.Combine(f.Store.Cache, c.sha256 + ".zip"), c, CancellationToken.None); f.Store.Select(f.B); }
-                Field<Catalog>(w, "catalog").releases.Add(c);
-                Connect(w);
-                var asked = new List<string>();
-                int answer = state == "cancel" ? -1 : state == "updateFirst" ? 1 : 0;
-                Set(w, "choiceOverride", new Func<string, int>(key => { asked.Add(key); return answer; }));
+                var keys = Field<List<Button>>(w, "actions").Select(b => (string)b.Tag).ToArray();
+                Check(!keys.Contains("updatePackage") && !keys.Contains("updateLauncher") && !keys.Contains("checkUpdates"),
+                    "an update control is still offered: " + String.Join(",", keys));
+                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                Check(typeof(MainWindow).GetMethod("OfferUpdateBeforeLaunch", flags) == null && typeof(MainWindow).GetMethod("UpdateCatalog", flags) == null,
+                    "an update offer or catalog refresh came back");
+                Check(Field<TextBlock>(w, "launcherVersion").Text == String.Format(new Strings()["launcherVersion"], AppVersion.Current),
+                    "the footer lost the app version or names an update state");
                 Click(w, Field<Button>(w, "launchButton"));
-                bool offered = state == "launchCurrent" || state == "cancel" || state == "updateFirst";
-                Check(asked.SequenceEqual(offered ? new[] { "launchPackageUpdate" } : new string[0]), state + ": wrong update offer " + String.Join(",", asked));
-                Check(f.Http.Launches == (state == "cancel" ? 0 : 1), state + ": launch count " + f.Http.Launches);
-                Check(f.Store.Selected.release.id == (state == "updateFirst" ? c.id : f.B.release.id) && f.Downloads.Requests == 0,
-                    state + ": package after the offer");
-                if (state == "updateFirst") Check(f.Store.State.previous == f.B.folder, "update first lost the way back");
-                if (state == "cancel") Check(Field<TextBlock>(w, "operationText").Text == new Strings()["notChanged"], "cancelled offer not explained");
-                if (state == "launchCurrent" || state == "cancel")
-                {
-                    // Declined: not asked again this session. Cancelled: asked again next time.
-                    var again = (Task<bool>)Invoke(w, "OfferUpdateBeforeLaunch", CancellationToken.None);
-                    PumpUntil(() => again.IsCompleted, "second offer");
-                    Check(state == "cancel" ? !again.Result && asked.Count == 2 : again.Result && asked.Count == 1, state + ": offer repeated wrongly");
-                }
-                Console.WriteLine("PASS WINDOW launch offers a waiting package update: " + state + " (local cache and fake HTTP only)");
-            }
-            foreach (string state in new[] { "launchNow", "updateApp" })
-            using (var f = new Fixture(root))
-            {
-                var w = f.Window; f.Http.AllowLaunch = true; f.Http.Status["riskAcknowledged"] = true;
-                var app = new LauncherUpdateTests.Adapter();
-                var service = new LauncherUpdateService(app); service.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
-                Set(w, "launcherUpdates", service);
-                Connect(w);
-                Check(Field<TextBlock>(w, "launcherVersion").Text == String.Format(new Strings()["launcherVersion"], "1.0.0") &&
-                    Field<Border>(w, "launcherUpdateBar").Visibility == Visibility.Visible, "app update shown twice, or the bar is missing");
-                var asked = new List<string>();
-                Set(w, "choiceOverride", new Func<string, int>(key => { asked.Add(key); return state == "updateApp" ? 1 : 0; }));
-                Click(w, Field<Button>(w, "launchButton"));
-                Check(asked.SequenceEqual(new[] { "launchAppUpdate" }), state + ": app update not offered once");
-                if (state == "launchNow") Check(f.Http.Launches == 1 && app.Downloads == 0 && app.Applies == 0, "launch now updated the app or did not launch");
-                else Check(f.Http.Launches == 0 && app.Downloads == 1, "update and restart launched the game or did not download");
-                Console.WriteLine("PASS WINDOW launch offers a waiting app update: " + state + " (fake update adapter and HTTP only)");
+                Check(f.Http.Launches == 1 && f.Store.Selected.release.id == f.B.release.id && f.Store.State.installed.Count(i => i.release.id == c.id) == 0 &&
+                    f.Downloads.Requests == 0, "Launch in VR changed or downloaded a package, or did not launch the installed version");
+                Console.WriteLine("PASS WINDOW no update controls, offers or installs; launch keeps the installed version (local cache and fake HTTP only)");
             }
             using (var f = new Fixture(root))
             {
@@ -890,9 +831,8 @@ public static class WindowTests
                 Click(w, Button(w, "backToSetup"));
                 Check(!Field<bool>(w, "troubleshootingVisible") && Field<Button>(w, "launchButton").Parent != null,
                     "Back did not restore setup or main action disappeared");
-                Click(w, Button(w, "checkUpdates"));
-                Check(Field<TextBlock>(w, "catalogState").Text == new Strings()["catalogOffline"] &&
-                    Field<Expander>(w, "feedbackPanel").IsExpanded, "failed update refresh was hidden");
+                Check(Field<TextBlock>(w, "catalogState").Text == new Strings()["catalogBundled"] &&
+                    Field<List<Button>>(w, "actions").All(b => (string)b.Tag != "checkUpdates"), "the version list offers an update check");
                 string opened = null; Set(w, "openOverride", new Action<string>(url => opened = url));
                 Click(w, Button(w, "web"));
                 Check(opened != null && new Uri(opened).AbsoluteUri == "http://127.0.0.1:34671/" && Field<TextBlock>(w, "operationText").Text.Contains("Developer tools opened"), "developer tools did not use connected package's web helper");

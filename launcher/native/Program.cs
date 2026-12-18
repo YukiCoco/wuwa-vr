@@ -53,8 +53,9 @@ namespace WuWaVR.Manager
             if (!(args.Length >= 2 && args[0] == "--preview")) LeaveInstallFolder();
             string root = Environment.GetEnvironmentVariable("WUWA_VR_MANAGER_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WuWa VR Manager");
             string data = Environment.GetEnvironmentVariable("WUWA_VR_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WuWa VR Launcher");
-            // Velopack's uninstall callback has a hard 30-second lifetime. Cleanup
-            // has its own shorter budget and never displays a blocking prompt.
+            // Velopack only installs and uninstalls the app (Setup.exe); the app never checks for or applies
+            // updates. Its uninstall callback has a hard 30-second lifetime. Cleanup has its own shorter
+            // budget and never displays a blocking prompt.
             Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false)
                 .OnBeforeUninstallFastCallback(version => LauncherUninstall.BeforeUninstall(root, data)).Run();
             if (LauncherProcessRecovery.TryRun(args)) return 0;
@@ -83,8 +84,7 @@ namespace WuWaVR.Manager
                         packages.State.language = Strings.FromCulture(System.Globalization.CultureInfo.CurrentUICulture.Name);
                         packages.Save();
                     }
-                    var window = new MainWindow(packages, data, preview, args.Length > 2 ? args[2] : null,
-                        preview ? null : LauncherUpdateService.CreateInstalled());
+                    var window = new MainWindow(packages, data, preview, args.Length > 2 ? args[2] : null);
                     if (preview)
                     {
                         File.AppendAllText(args[1] + ".render.log", "Layout constructed\n");
